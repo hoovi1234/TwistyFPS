@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Project>
+    <!-- Copy the finished mod to the Build folder, named with the version from PluginInfo.cs (e.g. TwistyFPS-v1.0.0.dll) -->
+    <Target Name="CopyToBuild" AfterTargets="Build">
+        <PropertyGroup>
+            <ModVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/PluginInfo.cs')), 'Version\s*=\s*"([^"]+)"').Groups[1].Value)</ModVersion>
+            <BuildFileName>$(MSBuildProjectName)-v$(ModVersion).dll</BuildFileName>
+        </PropertyGroup>
+        <Error Condition="'$(ModVersion)' == ''" Text="Could not read Version from PluginInfo.cs"/>
+        <Copy SourceFiles="$(TargetPath)" DestinationFiles="Build/$(BuildFileName)"/>
+        <Message Text="$(MSBuildProjectName).dll -> Build/$(BuildFileName)" Importance="high"/>
+    </Target>
+
+    <!-- Install into BepInEx/plugins under an unversioned name, so a new build replaces the old one -->
+    <Target Name="InstallToBepInEx" AfterTargets="Build" Condition="Exists('$(GamePath)/BepInEx/plugins')">
+        <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(GamePath)/BepInEx/plugins/$(MSBuildProjectName).dll"/>
+        <Message Text="$(MSBuildProjectName).dll -> BepInEx/plugins/$(MSBuildProjectName).dll" Importance="high"/>
+    </Target>
+</Project>

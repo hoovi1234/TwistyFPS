@@ -1,0 +1,29 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+
+# Style already used throughout the code base.
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_new_line_before_open_brace = all
+dotnet_sort_system_directives_first = true
+dotnet_style_qualification_for_field = false:warning
+dotnet_style_qualification_for_property = false:warning
+dotnet_style_qualification_for_method = false:warning
+csharp_prefer_simple_using_statement = true:suggestion
+dotnet_diagnostic.IDE0005.severity = none   # unused usings: needs GenerateDocumentationFile, so off
+
+# Design choices this mod makes on purpose (hot-path public fields, static ConfigEntry fields,
+# Unity message methods that touch no instance state).
+dotnet_diagnostic.CA1051.severity = none
+dotnet_diagnostic.CA2211.severity = none
+dotnet_diagnostic.CA1720.severity = none
+dotnet_diagnostic.CA1822.severity = none
+

@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<TargetFramework>net472</TargetFramework>
+		<LangVersion>latest</LangVersion>
+		<Nullable>enable</Nullable>
+		<AssemblyName>TwistyFPS</AssemblyName>
+		<RootNamespace>TwistyFPS</RootNamespace>
+		<DebugType Condition="'$(Configuration)'=='Debug'">embedded</DebugType>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<GenerateDocumentationFile>false</GenerateDocumentationFile>
+		<EnableNETAnalyzers>true</EnableNETAnalyzers>
+		<AnalysisLevel>latest-recommended</AnalysisLevel>
+		<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
+		<PackageReference Include="BepInEx.Core" Version="5.4.21" PrivateAssets="all" ExcludeAssets="runtime" />
+		<PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Reference Include="Assembly-CSharp" Publicize="true">
+			<HintPath>$(GameAssemblyPath)/Assembly-CSharp.dll</HintPath>
+			<Private>false</Private>
+		</Reference>
+		<!-- Publicized for the URP asset's internal shadow setters (supportsMainLightShadows and friends). -->
+		<Reference Include="Unity.RenderPipelines.Universal.Runtime" Publicize="true">
+			<HintPath>$(GameAssemblyPath)/Unity.RenderPipelines.Universal.Runtime.dll</HintPath>
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="netstandard">
+			<HintPath>$(GameAssemblyPath)/netstandard.dll</HintPath>
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="$(GameAssemblyPath)/*.dll"
+		           Exclude="$(GameAssemblyPath)/Assembly-CSharp.dll;$(GameAssemblyPath)/Unity.RenderPipelines.Universal.Runtime.dll;$(GameAssemblyPath)/mscorlib.dll;$(GameAssemblyPath)/System*.dll;$(GameAssemblyPath)/netstandard.dll;$(GameAssemblyPath)/Mono.*.dll;$(GameAssemblyPath)/Microsoft.*.dll">
+			<HintPath>%(Identity)</HintPath>
+			<Private>false</Private>
+		</Reference>
+	</ItemGroup>
+</Project>

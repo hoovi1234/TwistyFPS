@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Project>
+    <PropertyGroup>
+        <!-- Where Gorilla Tag is installed. Override with: dotnet build -p:GamePath="..." -->
+        <GamePath Condition="'$(GamePath)'=='' And Exists('$(HOME)/.local/share/Steam/steamapps/common/Gorilla Tag')">$(HOME)/.local/share/Steam/steamapps/common/Gorilla Tag</GamePath>
+        <GamePath Condition="'$(GamePath)'==''">C:\Program Files (x86)\Steam\steamapps\common\Gorilla Tag</GamePath>
+
+        <GameAssemblyPath>$(GamePath)/Gorilla Tag_Data/Managed</GameAssemblyPath>
+    </PropertyGroup>
+</Project>
