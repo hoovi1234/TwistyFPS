@@ -7,6 +7,11 @@
  * image at full resolution from this frame's jittered samples, URP's motion vectors and its own history, and submits
  * that instead. Anything it does not understand is passed through untouched.
  *
+ * The submitted picture mirrors the game's own: the same texture format family (8-bit RGBA stays 8-bit RGBA, holding
+ * sRGB-encoded values when the game's view is sRGB) and the game's own EColorSpace. Some OpenVR runtimes only handle
+ * what games commonly send: xrizer (OpenVR on OpenXR, Linux) panics on ColorSpace_Linear. The temporal history is
+ * kept separately in RGBA16F so small changes keep accumulating.
+ *
  * TwistyFPS.dll feeds it once per frame through a Unity plugin event (render thread, same thread as Submit): the
  * motion-vector texture, the sub-pixel jitter it applied to the camera, the render scale and the sharpness.
  *
@@ -166,16 +171,23 @@ static const char k_shader[] =
 "    float Sharpness;\n"
 "    float Reset;\n"
 "    float MotionValid;\n"
-"    float3 Pad;\n"
+"    float EncodeSrgb;   // 1: the display texture stores sRGB-encoded values (the game's view was sRGB)\n"
+"    float2 Pad;\n"
 "};\n"
 "Texture2DArray<float4> InColor : register(t0);\n"
 "Texture2DArray<float2> InMotion : register(t1);\n"
 "Texture2D<float4> History : register(t2);\n"
-"RWTexture2D<float4> Output : register(u0);\n"
+"RWTexture2D<float4> Output : register(u0);   // history, linear RGBA16F\n"
+"RWTexture2D<float4> Display : register(u1);  // what is submitted, in the game's own format and encoding\n"
 "SamplerState LinearClamp : register(s0);\n"
 "\n"
 "float3 ToYCoCg(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }\n"
 "float3 FromYCoCg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }\n"
+"float3 ToSrgb(float3 c)\n"
+"{\n"
+"    c = saturate(c);\n"
+"    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;\n"
+"}\n"
 "\n"
 "float3 HistoryCatmullRom(float2 uv)\n"
 "{\n"
@@ -266,7 +278,9 @@ static const char k_shader[] =
 "        float alpha = saturate(lerp(0.04, 0.3, wmax) + speed * 0.02);\n"
 "        result = lerp(hist, cur, alpha);\n"
 "    }\n"
-"    Output[id.xy] = float4(max(FromYCoCg(result), 0.0), 1.0);\n"
+"    float3 rgb = max(FromYCoCg(result), 0.0);\n"
+"    Output[id.xy] = float4(rgb, 1.0);\n"
+"    Display[id.xy] = float4(EncodeSrgb > 0.5 ? ToSrgb(rgb) : rgb, 1.0);\n"
 "}\n";
 
 typedef struct
@@ -277,7 +291,8 @@ typedef struct
     float Sharpness;
     float Reset;
     float MotionValid;
-    float Pad[3];
+    float EncodeSrgb;
+    float Pad[2];
 } Params; /* 48 bytes, matches cbuffer Params */
 
 /* What TwistyFPS.dll sends with each plugin event (UpscalerPass.FrameInputs). */
@@ -301,9 +316,12 @@ enum Reason
 
 typedef struct
 {
-    void* out[2];      /* ping-pong full-resolution targets; the one written this frame is submitted */
-    void* outSrv[2];
+    void* hist[2];     /* ping-pong RGBA16F history (linear light) */
+    void* histSrv[2];
+    void* histUav[2];
+    void* out[2];      /* ping-pong full-resolution pictures in the game's format family; the one written is submitted */
     void* outUav[2];
+    int outFmt;        /* the input format these were made for */
     UINT outW, outH;
     int cur;           /* index of the latest output (next frame's history) */
     int historyValid;
@@ -419,43 +437,85 @@ static void ReleaseEyeOutputs(Eye* e)
     for (int i = 0; i < 2; i++)
     {
         RELEASE(e->outUav[i]);
-        RELEASE(e->outSrv[i]);
         RELEASE(e->out[i]);
+        RELEASE(e->histUav[i]);
+        RELEASE(e->histSrv[i]);
+        RELEASE(e->hist[i]);
     }
     e->outW = e->outH = 0;
+    e->outFmt = 0;
     e->historyValid = 0;
 }
 
-static int EnsureEyeOutputs(Eye* e, UINT w, UINT h)
+/* The submitted texture's format for a game texture format: the same family, typeless where the game's view may be
+ * sRGB (a UAV can't be sRGB), and the view the shader writes. 0 = unsupported. */
+static int DisplayFormat(int in, int* uavFormat)
 {
-    if (e->out[0] && e->outW == w && e->outH == h)
-        return 1;
+    switch (in)
+    {
+    case FMT_R8G8B8A8_TYPELESS: case FMT_R8G8B8A8_UNORM: case FMT_R8G8B8A8_UNORM_SRGB:
+        *uavFormat = FMT_R8G8B8A8_UNORM; return FMT_R8G8B8A8_TYPELESS;
+    case FMT_B8G8R8A8_TYPELESS: case FMT_B8G8R8A8_UNORM: case FMT_B8G8R8A8_UNORM_SRGB:
+        *uavFormat = FMT_B8G8R8A8_UNORM; return FMT_B8G8R8A8_TYPELESS;
+    case FMT_R10G10B10A2_TYPELESS: case FMT_R10G10B10A2_UNORM:
+        *uavFormat = FMT_R10G10B10A2_UNORM; return FMT_R10G10B10A2_TYPELESS;
+    case FMT_R16G16B16A16_TYPELESS: case FMT_R16G16B16A16_FLOAT:
+        *uavFormat = FMT_R16G16B16A16_FLOAT; return FMT_R16G16B16A16_TYPELESS;
+    case FMT_R32G32B32A32_TYPELESS: case FMT_R32G32B32A32_FLOAT:
+        *uavFormat = FMT_R32G32B32A32_FLOAT; return FMT_R32G32B32A32_TYPELESS;
+    case FMT_R11G11B10_FLOAT:
+        *uavFormat = FMT_R11G11B10_FLOAT; return FMT_R11G11B10_FLOAT;
+    default:
+        return 0;
+    }
+}
 
-    ReleaseEyeOutputs(e);
+static HRESULT CreateTarget(UINT w, UINT h, int format, int uavFormat, int withSrv, void** tex, void** srv, void** uav)
+{
     TexDesc d;
     memset(&d, 0, sizeof d);
     d.Width = w;
     d.Height = h;
     d.MipLevels = 1;
     d.ArraySize = 1;
-    d.Format = FMT_R16G16B16A16_FLOAT;
+    d.Format = format;
     d.SampleCount = 1;
     d.Usage = USAGE_DEFAULT;
     d.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS | BIND_RENDER_TARGET;
+    HRESULT hr = DevCreateTexture2D(g_dev, &d, tex);
+    if (hr < 0)
+        return hr;
 
+    UavDesc u;
+    memset(&u, 0, sizeof u);
+    u.Format = uavFormat;
+    u.ViewDimension = UAV_TEXTURE2D;
+    hr = DevCreateUav(g_dev, *tex, &u, uav);
+    if (hr < 0 || !withSrv)
+        return hr;
+
+    SrvDesc s;
+    memset(&s, 0, sizeof s);
+    s.Format = uavFormat;
+    s.ViewDimension = SRV_TEXTURE2D;
+    s.u[1] = 1; /* MipLevels */
+    return DevCreateSrv(g_dev, *tex, &s, srv);
+}
+
+static int EnsureEyeOutputs(Eye* e, UINT w, UINT h, int inFormat)
+{
+    if (e->out[0] && e->outW == w && e->outH == h && e->outFmt == inFormat)
+        return 1;
+
+    ReleaseEyeOutputs(e);
+    int uavFormat = 0;
+    int format = DisplayFormat(inFormat, &uavFormat);
+    if (!format)
+        return 0;
     for (int i = 0; i < 2; i++)
     {
-        SrvDesc s;
-        UavDesc u;
-        memset(&s, 0, sizeof s);
-        memset(&u, 0, sizeof u);
-        s.Format = FMT_R16G16B16A16_FLOAT;
-        s.ViewDimension = SRV_TEXTURE2D;
-        s.u[1] = 1; /* MipLevels */
-        u.Format = FMT_R16G16B16A16_FLOAT;
-        u.ViewDimension = UAV_TEXTURE2D;
-        if (DevCreateTexture2D(g_dev, &d, &e->out[i]) < 0 || DevCreateSrv(g_dev, e->out[i], &s, &e->outSrv[i]) < 0
-            || DevCreateUav(g_dev, e->out[i], &u, &e->outUav[i]) < 0)
+        if (CreateTarget(w, h, FMT_R16G16B16A16_FLOAT, FMT_R16G16B16A16_FLOAT, 1, &e->hist[i], &e->histSrv[i], &e->histUav[i]) < 0
+            || CreateTarget(w, h, format, uavFormat, 0, &e->out[i], 0, &e->outUav[i]) < 0)
         {
             ReleaseEyeOutputs(e);
             return 0;
@@ -463,6 +523,7 @@ static int EnsureEyeOutputs(Eye* e, UINT w, UINT h)
     }
     e->outW = w;
     e->outH = h;
+    e->outFmt = inFormat;
     e->cur = 0;
     e->historyValid = 0;
     return 1;
@@ -591,7 +652,7 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
         return Pass(self, eye, tex, bounds, flags, R_BOUNDS);
 
     int slice = d.ArraySize > 1 ? eye : 0;
-    if (!EnsureEyeOutputs(e, outW, outH) || !EnsureEyeInput(e, tex->handle, slice, viewFormat))
+    if (!EnsureEyeOutputs(e, outW, outH, d.Format) || !EnsureEyeInput(e, tex->handle, slice, viewFormat))
         return Pass(self, eye, tex, bounds, flags, R_CREATE);
 
     EnsureMotion((g_in.flags & 2) ? g_in.motionTex : 0);
@@ -614,7 +675,9 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
     p.Sharpness = g_in.sharpness;
     p.Reset = (!e->historyValid || (g_in.flags & 1)) ? 1.0f : 0.0f;
     p.MotionValid = motionValid ? 1.0f : 0.0f;
-    p.Pad[0] = p.Pad[1] = p.Pad[2] = 0.0f;
+    p.EncodeSrgb = linear && (d.Format == FMT_R8G8B8A8_TYPELESS || d.Format == FMT_R8G8B8A8_UNORM_SRGB
+        || d.Format == FMT_B8G8R8A8_TYPELESS || d.Format == FMT_B8G8R8A8_UNORM_SRGB) ? 1.0f : 0.0f;
+    p.Pad[0] = p.Pad[1] = 0.0f;
 
     Mapped m;
     if (CtxMap(g_ctx, g_cb, &m) < 0)
@@ -625,46 +688,47 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
     /* Save the compute state Unity may have bound, run, put it back. */
     void* oldCs = 0;
     void* oldSrv[3] = { 0, 0, 0 };
-    void* oldUav[1] = { 0 };
+    void* oldUav[2] = { 0, 0 };
     void* oldCb[1] = { 0 };
     void* oldSampler[1] = { 0 };
     CtxCSGetShader(g_ctx, &oldCs);
     CtxCSGetSrvs(g_ctx, 3, oldSrv);
-    CtxCSGetUavs(g_ctx, 1, oldUav);
+    CtxCSGetUavs(g_ctx, 2, oldUav);
     CtxCSGetCbs(g_ctx, 1, oldCb);
     CtxCSGetSamplers(g_ctx, 1, oldSampler);
 
     int write = e->cur ^ 1;
-    void* srvs[3] = { e->inSrv, motionSrv, e->outSrv[e->cur] };
-    void* uavs[1] = { e->outUav[write] };
+    void* srvs[3] = { e->inSrv, motionSrv, e->histSrv[e->cur] };
+    void* uavs[2] = { e->histUav[write], e->outUav[write] };
     void* cbs[1] = { g_cb };
     void* samplers[1] = { g_sampler };
     CtxCSSetShader(g_ctx, g_cs);
     CtxCSSetSrvs(g_ctx, 3, srvs);
-    CtxCSSetUavs(g_ctx, 1, uavs);
+    CtxCSSetUavs(g_ctx, 2, uavs);
     CtxCSSetCbs(g_ctx, 1, cbs);
     CtxCSSetSamplers(g_ctx, 1, samplers);
     CtxDispatch(g_ctx, (outW + 7) / 8, (outH + 7) / 8, 1);
 
-    void* nullUav[1] = { 0 };
-    CtxCSSetUavs(g_ctx, 1, nullUav);
+    void* nullUav[2] = { 0, 0 };
+    CtxCSSetUavs(g_ctx, 2, nullUav);
     CtxCSSetShader(g_ctx, oldCs);
     CtxCSSetSrvs(g_ctx, 3, oldSrv);
-    CtxCSSetUavs(g_ctx, 1, oldUav);
+    CtxCSSetUavs(g_ctx, 2, oldUav);
     CtxCSSetCbs(g_ctx, 1, oldCb);
     CtxCSSetSamplers(g_ctx, 1, oldSampler);
     Release(oldCs);
     for (int i = 0; i < 3; i++)
         Release(oldSrv[i]);
     Release(oldUav[0]);
+    Release(oldUav[1]);
     Release(oldCb[0]);
     Release(oldSampler[0]);
 
     e->cur = write;
     e->historyValid = 1;
 
-    /* Linear-light results are submitted as linear; values read as stored keep the game's colour space. */
-    int colorSpace = linear ? COLORSPACE_LINEAR : (tex->eColorSpace == COLORSPACE_LINEAR ? COLORSPACE_LINEAR : COLORSPACE_GAMMA);
+    /* The picture is in the game's own format family and encoding, so it keeps the game's colour space. */
+    int colorSpace = tex->eColorSpace;
     VRBounds full;
     full.uMin = flipU ? 1.0f : 0.0f;
     full.uMax = flipU ? 0.0f : 1.0f;
@@ -705,7 +769,7 @@ static void OnRenderEvent(int eventId, void* data)
 
 API int TU_ApiVersion(void) { return 1; }
 
-API const char* TU_Version(void) { return "1.1.0"; }
+API const char* TU_Version(void) { return "1.1.1"; }
 
 /* Compiles the shader and creates the fixed resources on the game's device (taken from any of its textures).
  * Device creation calls are free-threaded, so this runs on Unity's main thread. 0 = ok. */

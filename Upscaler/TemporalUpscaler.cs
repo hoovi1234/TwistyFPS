@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using TwistyFPS.Config;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -12,6 +13,12 @@ namespace TwistyFPS.Upscaler;
 /// (<see cref="ScaleOverride"/>) and the camera only jitters while frames are confirmed upscaled, so if anything
 /// goes wrong the game keeps its normal picture. Main thread; ticked by <c>FpsOptimizer</c>.
 /// </summary>
+/// <remarks>
+/// Crash guard: the helper runs inside the VR runtime's submit call, so a runtime that rejects what it submits can
+/// take the whole game down (xrizer panicked on a linear colour space in 1.1.0). Before turning the helper on, a
+/// marker file is written; it is removed after <see cref="StableSeconds"/> of upscaling or on a clean exit. If the
+/// next start finds it, the upscaler stays off until the player presses Retry, so a crash can't repeat every launch.
+/// </remarks>
 internal sealed class TemporalUpscaler
 {
     public enum Phase
@@ -31,6 +38,7 @@ internal sealed class TemporalUpscaler
 
     private const float PollInterval = 0.5f;
     private const float StallSeconds = 2f;
+    private const float StableSeconds = 20f;
 
     private readonly int[] _stats = new int[10];
     private UpscalerPass? _pass;
@@ -46,6 +54,11 @@ internal sealed class TemporalUpscaler
     private int _lastPassed;
     private UpscaleQuality _quality;
     private bool _running;
+    private bool _guardChecked;
+    private bool _guardArmed;
+    private float _stableFor;
+
+    private static string GuardPath => Path.Combine(Helper.Folder, "upscaler-starting.txt");
 
     public Phase Current { get; private set; } = Phase.Off;
     public string Detail { get; private set; } = "";
@@ -75,6 +88,8 @@ internal sealed class TemporalUpscaler
     {
         _error = null;
         _lastUpscaled = -1;
+        _guardChecked = true; // the player chose to try again this session
+        DeleteGuard();
     }
 
     public void Tick(float dt)
@@ -133,6 +148,12 @@ internal sealed class TemporalUpscaler
 
         // Healthy: frames keep being upscaled, and most of this window's frames were.
         bool running = _sinceProgress < StallSeconds && upscaled > 0 && upscaled >= passed;
+        _stableFor = running ? _stableFor + PollInterval : 0f;
+        if (_guardArmed && _stableFor >= StableSeconds)
+        {
+            DeleteGuard();
+            Log.Info("Upscaler stable; crash guard cleared.");
+        }
         if (running)
             Set(Phase.Running, "");
         else if (_stats[1] == 0 && _sinceProgress < StallSeconds * 2f)
@@ -175,6 +196,15 @@ internal sealed class TemporalUpscaler
         _camera = MainCamera();
         if (_camera == null)
             return false;
+
+        if (!_guardChecked)
+        {
+            _guardChecked = true;
+            if (File.Exists(GuardPath))
+                return Fail("The game closed unexpectedly the last time the upscaler started, so it stays off. Press Retry to try again (BepInEx/LogOutput.log and your VR runtime's log may say why).");
+        }
+        if (!_guardArmed && !_running)
+            ArmGuard();
         Jitter.Target = _camera;
 
         if (_pass == null)
@@ -193,6 +223,35 @@ internal sealed class TemporalUpscaler
         }
         Helper.SetEnabled(true);
         return true;
+    }
+
+    private void ArmGuard()
+    {
+        try
+        {
+            Directory.CreateDirectory(Helper.Folder);
+            File.WriteAllText(GuardPath, "TwistyFPS writes this file while the upscaler starts and removes it once it runs stably or the game exits cleanly. If it is here at launch, the last start crashed.\n");
+            _guardArmed = true;
+            _stableFor = 0f;
+        }
+        catch (Exception ex)
+        {
+            Log.Once("upscaler.guard.write", ex);
+        }
+    }
+
+    private void DeleteGuard()
+    {
+        _guardArmed = false;
+        try
+        {
+            if (File.Exists(GuardPath))
+                File.Delete(GuardPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Once("upscaler.guard.delete", ex);
+        }
     }
 
     private bool Fail(string why)
@@ -270,6 +329,7 @@ internal sealed class TemporalUpscaler
     public void Shutdown()
     {
         Stop();
+        DeleteGuard(); // a clean exit is not a crash
         if (_hooked)
             Helper.Unhook();
         _hooked = false;

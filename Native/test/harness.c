@@ -25,6 +25,14 @@ static HRESULT CreateSrv(void* dev, void* res, void** out) { return ((HRESULT(*)
 static float Half(unsigned short h) { unsigned e = (h >> 10) & 31, m = h & 1023; float v; if (e == 0) v = m / 1024.0f / 16384.0f; else { v = 1.0f + m / 1024.0f; int x = (int)e - 15; while (x > 0) { v *= 2; x--; } while (x < 0) { v /= 2; x++; } } return (h & 0x8000) ? -v : v; }
 static float SrgbToLinear(float c) { /* good enough for a comparison: gamma 2.2 */ return c <= 0.04045f ? c / 12.92f : __builtin_powf((c + 0.055f) / 1.055f, 2.4f); }
 
+/* Red channel of an output pixel in linear light, for the formats the helper submits. */
+static float ReadRed(const Mapped* m, int fmt, unsigned x, unsigned y)
+{
+    const char* row = (const char*)m->pData + y * m->RowPitch;
+    if (fmt == 10) return Half(((const unsigned short*)row)[x * 4]);
+    return SrgbToLinear(((const unsigned char*)row)[x * 4] / 255.0f); /* 8-bit RGBA holding sRGB-encoded values */
+}
+
 #define IW 320
 #define IH 288
 static unsigned g_pix[IW * IH];
@@ -44,6 +52,7 @@ static int Run(void)
     int (*Status)(char*, int) = GetProcAddress(up, "TU_GetStatus");
     void* (*GGI)(const char*, int*) = GetProcAddress(fv, "VR_GetGenericInterface");
     void (*Last)(void**, int*, int*, int*, float*) = GetProcAddress(fv, "Fake_Last");
+    int (*LinearSubmits)(void) = GetProcAddress(fv, "Fake_LinearSubmits");
 
     void *dev = 0, *ctx = 0; int fl = 0; int levels[1] = { 0xb000 };
     HRESULT hr = D3D11CreateDevice(0, 1, 0, 0, levels, 1, 7, &dev, &fl, &ctx);
@@ -96,7 +105,8 @@ static int Run(void)
     void* outTex = 0; int cs = 0, calls = 0, eye = 0; float b[4];
     Last(&outTex, &cs, &calls, &eye, b);
     TexDesc od; GetDesc(outTex, &od);
-    printf("last submit: calls=%d eye=%d tex=%s colorspace=%d bounds=%.1f,%.1f,%.1f,%.1f out=%ux%u fmt=%d\n", calls, eye, outTex == eyeTex ? "ORIGINAL (passed through)" : "ours", cs, b[0], b[1], b[2], b[3], od.Width, od.Height, od.Format);
+    printf("last submit: calls=%d eye=%d tex=%s colorspace=%d (game's: %d) bounds=%.1f,%.1f,%.1f,%.1f out=%ux%u fmt=%d (game's: %d)\n", calls, eye, outTex == eyeTex ? "ORIGINAL (passed through)" : "ours", cs, t.eColorSpace, b[0], b[1], b[2], b[3], od.Width, od.Height, od.Format, d.Format);
+    printf("linear-colorspace submits (xrizer panics on these): %d\n", LinearSubmits());
     if (outTex == eyeTex) return 5;
 
     /* Read back eye 1 (mirrored pattern) and compare the gradient half with the expected linear values. */
@@ -106,8 +116,7 @@ static int Run(void)
     double errSum = 0; int n = 0; float maxErr = 0;
     float checkerMean = 0; int cn = 0;
     for (UINT y = 8; y < od.Height - 8; y++) for (UINT x = 8; x < od.Width - 8; x++) {
-        unsigned short* px = (unsigned short*)((char*)m.pData + y * m.RowPitch) + x * 4;
-        float r0 = Half(px[0]);
+        float r0 = ReadRed(&m, od.Format, x, y);
         float ix = (x + 0.5f) * IW / od.Width - 0.5f;        /* input x for this output pixel */
         int srcx = IW - 1 - (int)(ix + 0.5f);                 /* slice 1 is mirrored */
         if (srcx >= IW / 2 + 4) {                             /* gradient region */
@@ -150,8 +159,7 @@ static int Run(void)
         /* Bilinear baseline from the unjittered frame now in g_pix. */
         for (UINT y = 16; y < od.Height - 16; y++) for (UINT x = 16; x < od.Width - 16; x++) {
             float truth = 0.5f + 0.45f * sinf((x + 0.5f) * 1.1f) * sinf((y + 0.5f) * 0.9f);
-            unsigned short* px = (unsigned short*)((char*)m.pData + y * m.RowPitch) + x * 4;
-            float up = Half(px[0]);
+            float up = ReadRed(&m, od.Format, x, y);
             float ix = (x + 0.5f) / 2.0f - 0.5f, iy = (y + 0.5f) / 2.0f - 0.5f;
             int x0 = (int)ix, y0 = (int)iy; float fx = ix - x0, fy = iy - y0;
             float c00 = SrgbToLinear((g_pix[y0 * IW + x0] & 255) / 255.0f), c10 = SrgbToLinear((g_pix[y0 * IW + x0 + 1] & 255) / 255.0f);
