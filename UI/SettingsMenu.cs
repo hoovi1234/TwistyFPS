@@ -84,10 +84,13 @@ internal sealed class SettingsMenu : MonoBehaviour
         switch (up.Current)
         {
             case TemporalUpscaler.Phase.NotInstalled:
-                GUILayout.Label("The helper (TwistyUpscaler.dll) isn't installed.", _wrap);
-                if (up.Detail.Length > 0)
+                if (Helper.Outdated)
+                    GUILayout.Label("The installed helper (TwistyUpscaler.dll) is out of date for this TwistyFPS.", _wrap);
+                else
+                    GUILayout.Label("The helper (TwistyUpscaler.dll) isn't installed.", _wrap);
+                if (HelperInstaller.Current == HelperInstaller.State.Failed && up.Detail.Length > 0)
                     GUILayout.Label("Last install failed: " + up.Detail, _wrap);
-                if (GUILayout.Button("Install helper (" + HelperInstaller.SizeText + " from github.com/hoovi1234/TwistyFPS)"))
+                if (GUILayout.Button((Helper.Outdated ? "Update helper (" : "Install helper (") + HelperInstaller.SizeText + " from github.com/hoovi1234/TwistyFPS)"))
                     HelperInstaller.Begin(this);
                 break;
             case TemporalUpscaler.Phase.Installing:

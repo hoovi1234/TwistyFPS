@@ -15,9 +15,9 @@ namespace TwistyFPS.Upscaler;
 /// </summary>
 internal static class HelperInstaller
 {
-    private const string Url = "https://github.com/hoovi1234/TwistyFPS/releases/download/v1.1.1/TwistyUpscaler.dll";
-    private const string Sha256 = "7e7db887775436c4130867b59be691c0f79ea4f21bd33b9dc458d9b82a75493d";
-    internal const string SizeText = "18 KB";
+    private const string Url = "https://github.com/hoovi1234/TwistyFPS/releases/download/v1.1.2/TwistyUpscaler.dll";
+    private const string Sha256 = "e18f18a5546a67083a7bda96f16a90e55a9809d6d45ce29eb94596f9b2ffea6a";
+    internal const string SizeText = "19 KB";
 
     internal enum State { Idle, Downloading, Verifying, Done, Failed }
 
@@ -75,6 +75,7 @@ internal static class HelperInstaller
 
         Current = State.Done;
         Helper.Recheck();
+        TemporalUpscaler.ClearCrashGuard(); // a new helper gets a fresh start
         Log.Info("Upscaler helper installed at " + Helper.DllPath);
     }
 

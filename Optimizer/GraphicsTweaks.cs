@@ -62,6 +62,9 @@ internal static class GraphicsTweaks
 
     public static float RenderScale => CurrentAsset is { } a ? a.renderScale : 1f;
 
+    /// <summary>The game's own render scale (before any profile), or the current one when nothing is applied.</summary>
+    public static float GameRenderScale => Applied ? s_orig.RenderScale : RenderScale;
+
     public static void Apply(in Profile p)
     {
         var asset = CurrentAsset;

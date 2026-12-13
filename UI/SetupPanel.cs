@@ -141,7 +141,9 @@ internal sealed class SetupPanel : MonoBehaviour
         switch (mode)
         {
             case Mode.Ask:
-                _body!.text = "TwistyFPS can upscale in VR: the game draws fewer pixels and a small helper rebuilds the full picture from several frames.\n\nThe helper isn't installed. Install it now? It downloads " + HelperInstaller.SizeText + " from github.com/hoovi1234/TwistyFPS.";
+                _body!.text = "TwistyFPS can upscale in VR: the game draws fewer pixels and a small helper rebuilds the full picture from several frames.\n\n"
+                    + (Helper.Outdated ? "The installed helper is out of date. Update it now?" : "The helper isn't installed. Install it now?")
+                    + " It downloads " + HelperInstaller.SizeText + " from github.com/hoovi1234/TwistyFPS.";
                 SetButton(0, "INSTALL", true, () =>
                 {
                     HelperInstaller.Begin(this);

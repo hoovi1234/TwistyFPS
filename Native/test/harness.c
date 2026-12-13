@@ -100,8 +100,9 @@ static int Run(void)
     void* got[1] = { 0 }; CSGetSrvs(ctx, 1, got);
     printf("CS slot 0 restored: %s\n", got[0] == dummy ? "yes" : "NO");
 
-    int s[10]; Stats(s, 10);
+    int s[12]; Stats(s, 12);
     printf("stats: hooked=%d upscaled=%d passed=%d reason=%d in=%dx%d out=%dx%d fmt=%d array=%d\n", s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9]);
+    printf("video memory at the last allocation: %d MB free, %d MB needed\n", s[10], s[11]);
     void* outTex = 0; int cs = 0, calls = 0, eye = 0; float b[4];
     Last(&outTex, &cs, &calls, &eye, b);
     TexDesc od; GetDesc(outTex, &od);

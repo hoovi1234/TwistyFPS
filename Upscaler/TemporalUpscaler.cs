@@ -40,7 +40,7 @@ internal sealed class TemporalUpscaler
     private const float StallSeconds = 2f;
     private const float StableSeconds = 20f;
 
-    private readonly int[] _stats = new int[10];
+    private readonly int[] _stats = new int[12];
     private UpscalerPass? _pass;
     private Camera? _camera;
     private bool _initDone;
@@ -95,6 +95,11 @@ internal sealed class TemporalUpscaler
     public void Tick(float dt)
     {
         bool want = Settings.Enabled.Value && Settings.UpscalerEnabled.Value && XrActive();
+        if (s_freshInstall)
+        {
+            s_freshInstall = false;
+            Retry();
+        }
 
         if (HelperInstaller.Busy)
         {
@@ -102,10 +107,18 @@ internal sealed class TemporalUpscaler
             Set(Phase.Installing, "");
             return;
         }
-        if (!Helper.Installed)
+        if (Helper.Installed && !Helper.Loaded && !Helper.Outdated)
+        {
+            string? why = Helper.Load();
+            if (why != null && !Helper.Outdated && _error == null)
+                _error = why;
+        }
+        if (!Helper.Installed || Helper.Outdated)
         {
             Stop();
-            Set(Phase.NotInstalled, HelperInstaller.Current == HelperInstaller.State.Failed ? HelperInstaller.Error ?? "" : "");
+            string detail = HelperInstaller.Current == HelperInstaller.State.Failed ? HelperInstaller.Error ?? ""
+                : Helper.Outdated ? "The installed helper is out of date; Install updates it." : "";
+            Set(Phase.NotInstalled, detail);
             return;
         }
         if (!want)
@@ -158,6 +171,9 @@ internal sealed class TemporalUpscaler
             Set(Phase.Running, "");
         else if (_stats[1] == 0 && _sinceProgress < StallSeconds * 2f)
             Set(Phase.Starting, "");
+        else if (_stats[3] == 11)
+            Set(Phase.PassingThrough, "Not upscaling: there isn't enough free video memory (" + _stats[10] + " MB free, about "
+                + _stats[11] + " MB needed). Closing other programs that use the graphics card (browser, Discord, streaming) frees some. It checks again every few seconds.");
         else
             Set(Phase.PassingThrough, "The helper is passing frames through: " + Helper.Reason(_stats[3])
                 + " (eye texture format " + _stats[8] + ", " + _stats[9] + " slice(s)).");
@@ -237,6 +253,23 @@ internal sealed class TemporalUpscaler
         catch (Exception ex)
         {
             Log.Once("upscaler.guard.write", ex);
+        }
+    }
+
+    private static bool s_freshInstall;
+
+    /// <summary>Removes the crash marker and any sticky error: a freshly installed helper gets a fresh start.</summary>
+    public static void ClearCrashGuard()
+    {
+        s_freshInstall = true;
+        try
+        {
+            if (File.Exists(GuardPath))
+                File.Delete(GuardPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Once("upscaler.guard.clear", ex);
         }
     }
 

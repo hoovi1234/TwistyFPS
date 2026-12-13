@@ -13,7 +13,7 @@ namespace TwistyFPS.Upscaler;
 internal static class Helper
 {
     /// <summary>The helper API this build speaks (<c>TU_ApiVersion</c>).</summary>
-    public const int ApiVersion = 1;
+    public const int ApiVersion = 2;
 
     public static string Folder => Path.Combine(Paths.BepInExRootPath, Constants.Name);
     public static string DllPath => Path.Combine(Folder, "TwistyUpscaler.dll");
@@ -35,11 +35,18 @@ internal static class Helper
     }
 
     /// <summary>Forces the next <see cref="Installed"/> to look at the disk (after an install).</summary>
-    public static void Recheck() => s_nextCheck = 0f;
+    public static void Recheck()
+    {
+        s_nextCheck = 0f;
+        Outdated = false;
+    }
 
     private static bool s_installed;
     private static float s_nextCheck;
     public static bool Loaded => s_module != IntPtr.Zero;
+
+    /// <summary>The installed helper speaks another API version: it has to be replaced (Install updates it).</summary>
+    public static bool Outdated { get; private set; }
     public static string Version { get; private set; } = "";
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int IntFn();
@@ -87,7 +94,8 @@ internal static class Helper
             if (api != ApiVersion)
             {
                 FreeLibrary(module);
-                return "The installed helper speaks API " + api + "; this TwistyFPS needs " + ApiVersion + ". Reinstall it.";
+                Outdated = true;
+                return "The installed helper is out of date (API " + api + "; this TwistyFPS needs " + ApiVersion + ").";
             }
             Version = Marshal.PtrToStringAnsi(Get<PtrFn>(module, "TU_Version")()) ?? "";
             s_init = Get<InitFn>(module, "TU_Init");
@@ -125,7 +133,8 @@ internal static class Helper
     public static IntPtr EventFunc => s_eventFunc!();
 
     /// <summary>[0] hooked, [1] frames upscaled, [2] passed through, [3] last pass-through reason, [4..7] in/out size,
-    /// [8] input DXGI format, [9] input array size.</summary>
+    /// [8] input DXGI format, [9] input array size, [10] free video memory at the last check (MB, -1 unknown),
+    /// [11] what that check needed (MB).</summary>
     public static void Stats(int[] into) => s_stats?.Invoke(into, into.Length);
 
     public static string Status()
@@ -150,6 +159,7 @@ internal static class Helper
         8 => "creating its textures failed",
         9 => "no frame data from TwistyFPS",
         10 => "an unknown eye",
+        11 => "there isn't enough free video memory",
         _ => "reason " + code,
     };
 }

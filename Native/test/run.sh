@@ -26,5 +26,13 @@ lld-link /dll /noentry /nodefaultlib /noimplib /out:openvr_api.dll fakevr.obj
 clang $cf -c "$here/harness.c" -o harness.obj
 lld-link /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:harness.exe harness.obj k32.lib msvcrt.lib d3d11.lib
 
-WINEPREFIX="$work/pfx" WINEDEBUG=-all WINEDLLPATH="$proton/lib/wine" WINEDLLOVERRIDES="d3d11,dxgi=n;mscoree,mshtml=" \
-    DXVK_LOG_LEVEL=none "$proton/bin/wine" harness.exe 2>/dev/null | grep -vE '^$'
+run() {
+    WINEPREFIX="$work/pfx" WINEDEBUG=-all WINEDLLPATH="$proton/lib/wine" WINEDLLOVERRIDES="d3d11,dxgi=n;mscoree,mshtml=" \
+        DXVK_LOG_LEVEL=none "$proton/bin/wine" harness.exe 2>/dev/null | grep -vE '^$'
+}
+run
+
+# Not enough video memory: a variant that needs 100 GB free must pass every frame through (reason 11), untouched.
+echo "--- with an impossible memory margin (expect upscaled=0, reason=11, tex=ORIGINAL)"
+"$here/../build.sh" "$work/TwistyUpscaler.dll" -DTU_MEMORY_MARGIN_MB=100000 >/dev/null
+run | grep -E 'stats|video memory|last submit' || true

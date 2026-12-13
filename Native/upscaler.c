@@ -12,6 +12,11 @@
  * what games commonly send: xrizer (OpenVR on OpenXR, Linux) panics on ColorSpace_Linear. The temporal history is
  * kept separately in RGBA16F so small changes keep accumulating.
  *
+ * Video memory: the picture is never larger than the game's own resolution (TwistyFPS sends the ratio), so the
+ * runtime never needs a bigger swapchain than the unmodded game. Before allocating, the helper checks the DXGI memory
+ * budget for its own textures, a possible runtime swapchain and a margin, and passes frames through if there isn't
+ * room: a runtime that can't allocate may crash the game (xrizer panics when WiVRn runs out of device memory).
+ *
  * TwistyFPS.dll feeds it once per frame through a Unity plugin event (render thread, same thread as Submit): the
  * motion-vector texture, the sub-pixel jitter it applied to the camera, the render scale and the sharpness.
  *
@@ -29,6 +34,12 @@ typedef void* HMODULE;
 typedef long long (*FARPROC)(void);
 
 #define API __declspec(dllexport)
+
+/* Video memory kept free on top of what the helper and a runtime swapchain need. The test builds a variant with an
+ * impossible margin to check that a refusal passes frames through. */
+#ifndef TU_MEMORY_MARGIN_MB
+#define TU_MEMORY_MARGIN_MB 384
+#endif
 #define VT(o) (*(void***)(o))
 
 __declspec(dllimport) HMODULE __stdcall GetModuleHandleA(const char* name);
@@ -140,6 +151,15 @@ static void CtxCSGetCbs(void* c, UINT n, void** v) { ((void (*)(void*, UINT, UIN
 /* ID3DBlob */
 static const void* BlobData(void* b) { return ((const void* (*)(void*))VT(b)[3])(b); }
 static SIZE_T BlobSize(void* b) { return ((SIZE_T (*)(void*))VT(b)[4])(b); }
+
+/* DXGI: the adapter's memory budget (IDXGIDevice::GetAdapter = 7, IDXGIAdapter3::QueryVideoMemoryInfo = 14). */
+typedef struct { unsigned long Data1; unsigned short Data2, Data3; unsigned char Data4[8]; } Guid;
+static const Guid IID_DXGIDevice = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
+static const Guid IID_DXGIAdapter3 = { 0x645967a4, 0x1392, 0x4310, { 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd } };
+typedef struct { unsigned long long Budget, CurrentUsage, AvailableForReservation, CurrentReservation; } VideoMemoryInfo;
+static HRESULT QueryInterface(void* o, const Guid* iid, void** out) { return ((HRESULT (*)(void*, const Guid*, void**))VT(o)[0])(o, iid, out); }
+static HRESULT DxgiGetAdapter(void* device, void** out) { return ((HRESULT (*)(void*, void**))VT(device)[7])(device, out); }
+static HRESULT DxgiQueryMemory(void* adapter3, VideoMemoryInfo* info) { return ((HRESULT (*)(void*, UINT, int, VideoMemoryInfo*))VT(adapter3)[14])(adapter3, 0, 0 /* LOCAL */, info); }
 
 typedef HRESULT (*PFN_D3DCompile)(const void* src, SIZE_T len, const char* name, const void* defines, void* include,
                                   const char* entry, const char* target, UINT flags1, UINT flags2, void** code, void** errors);
@@ -301,7 +321,7 @@ typedef struct
     void* motionTex;  /* ID3D11Texture2D* of TwistyFPS's persistent copy of URP's motion vectors, or 0 */
     float jitterX;    /* texture-space sample offset, input pixels */
     float jitterY;
-    float scale;      /* render scale: output = input / scale */
+    float scale;      /* input size / output size (<= 1): the game's eye scale over its own unmodded eye scale */
     float sharpness;
     int flags;        /* bit 0: reset history, bit 1: motion vectors valid */
     int pad;
@@ -312,6 +332,7 @@ typedef struct
 enum Reason
 {
     R_NONE = 0, R_DISABLED, R_NOT_READY, R_NOT_D3D11, R_FLAGS, R_MSAA, R_BOUNDS, R_FORMAT, R_CREATE, R_NO_INPUTS, R_EYE,
+    R_MEMORY,
 };
 
 typedef struct
@@ -319,10 +340,12 @@ typedef struct
     void* hist[2];     /* ping-pong RGBA16F history (linear light) */
     void* histSrv[2];
     void* histUav[2];
-    void* out[2];      /* ping-pong full-resolution pictures in the game's format family; the one written is submitted */
-    void* outUav[2];
+    void* out;         /* the submitted picture, in the game's format family (runtimes copy it during Submit) */
+    void* outUav;
     int outFmt;        /* the input format these were made for */
     UINT outW, outH;
+    UINT candW, candH; /* a new output size must hold for a few frames before textures are re-made */
+    int candFrames;
     int cur;           /* index of the latest output (next frame's history) */
     int historyValid;
     void* inTex[4];    /* views of the submitted textures (the game may rotate through a few) */
@@ -338,6 +361,9 @@ static void* g_ctx;
 static void* g_cs;
 static void* g_cb;
 static void* g_sampler;
+static void* g_adapter3;      /* IDXGIAdapter3, or 0 when the budget can't be queried */
+static unsigned g_memRetry;   /* submits to wait before checking the budget again after a refusal */
+static UINT g_maxSubmitPx;    /* largest picture the runtime has been given, in pixels */
 static volatile int g_ready;
 static volatile int g_enabled;
 static volatile int g_hooked;
@@ -353,6 +379,7 @@ static void* g_motionSrv[2];
 static UINT g_motionW, g_motionH, g_motionArray;
 
 static volatile int g_statUpscaled, g_statPassed, g_statReason, g_inW, g_inH, g_outW, g_outH, g_inFmt, g_inArray;
+static volatile int g_freeMb = -1, g_needMb;
 static char g_status[1024];
 
 /* ---- Small string helpers (no CRT) ----------------------------------------------------------------------- */
@@ -434,10 +461,10 @@ static HRESULT CreateSliceSrv(void* tex, int format, UINT slice, void** out)
 
 static void ReleaseEyeOutputs(Eye* e)
 {
+    RELEASE(e->outUav);
+    RELEASE(e->out);
     for (int i = 0; i < 2; i++)
     {
-        RELEASE(e->outUav[i]);
-        RELEASE(e->out[i]);
         RELEASE(e->histUav[i]);
         RELEASE(e->histSrv[i]);
         RELEASE(e->hist[i]);
@@ -502,24 +529,61 @@ static HRESULT CreateTarget(UINT w, UINT h, int format, int uavFormat, int withS
     return DevCreateSrv(g_dev, *tex, &s, srv);
 }
 
-static int EnsureEyeOutputs(Eye* e, UINT w, UINT h, int inFormat)
+/* Free device memory in MB from the DXGI budget, or -1 when it can't be queried. */
+static int FreeVideoMemoryMb(void)
 {
-    if (e->out[0] && e->outW == w && e->outH == h && e->outFmt == inFormat)
+    VideoMemoryInfo info;
+    if (!g_adapter3 || DxgiQueryMemory(g_adapter3, &info) < 0 || info.Budget == 0)
+        return -1;
+    if (info.CurrentUsage >= info.Budget)
+        return 0;
+    return (int)((info.Budget - info.CurrentUsage) >> 20);
+}
+
+/* Makes (or keeps) this eye's textures at w x h. Before allocating, checks there is room for them, for the other eye
+ * if it still needs the same, for a runtime swapchain if the picture is bigger than any submitted so far, and for a
+ * margin. Returns 0 (pass through) when there isn't. */
+static int EnsureEyeOutputs(Eye* e, Eye* other, UINT w, UINT h, int inFormat)
+{
+    if (e->out && e->outW == w && e->outH == h && e->outFmt == inFormat)
         return 1;
 
     ReleaseEyeOutputs(e);
+    if (g_memRetry)
+    {
+        g_memRetry--;
+        return -1; /* still waiting after a refusal */
+    }
     int uavFormat = 0;
     int format = DisplayFormat(inFormat, &uavFormat);
     if (!format)
         return 0;
+
+    unsigned long long px = (unsigned long long)w * h;
+    int eyes = (other->out && other->outW == w && other->outH == h && other->outFmt == inFormat) ? 1 : 2;
+    unsigned long long need = eyes * px * (8 + 8 + 4);   /* two RGBA16F history textures and the picture */
+    if (px > g_maxSubmitPx)
+        need += px * 4 * 2 * 3;                          /* a runtime swapchain: 2 eyes, about 3 images, 8-bit */
+    g_needMb = (int)(need >> 20) + TU_MEMORY_MARGIN_MB;  /* margin for the game and the runtime */
+    g_freeMb = FreeVideoMemoryMb();
+    if (g_freeMb >= 0 && g_freeMb < g_needMb)
+    {
+        g_memRetry = 600;                                /* about 5 s at 120 submits a second */
+        return -1;
+    }
+
     for (int i = 0; i < 2; i++)
     {
-        if (CreateTarget(w, h, FMT_R16G16B16A16_FLOAT, FMT_R16G16B16A16_FLOAT, 1, &e->hist[i], &e->histSrv[i], &e->histUav[i]) < 0
-            || CreateTarget(w, h, format, uavFormat, 0, &e->out[i], 0, &e->outUav[i]) < 0)
+        if (CreateTarget(w, h, FMT_R16G16B16A16_FLOAT, FMT_R16G16B16A16_FLOAT, 1, &e->hist[i], &e->histSrv[i], &e->histUav[i]) < 0)
         {
             ReleaseEyeOutputs(e);
             return 0;
         }
+    }
+    if (CreateTarget(w, h, format, uavFormat, 0, &e->out, 0, &e->outUav) < 0)
+    {
+        ReleaseEyeOutputs(e);
+        return 0;
     }
     e->outW = w;
     e->outH = h;
@@ -589,6 +653,13 @@ static void EnsureMotion(void* tex)
 
 static int Pass(void* self, int eye, const VRTexture* tex, const VRBounds* bounds, int flags, int reason)
 {
+    if (tex && tex->handle && tex->eType == TEXTURE_DIRECTX)
+    {
+        TexDesc d;
+        TexGetDesc(tex->handle, &d);
+        if (d.Width * d.Height > g_maxSubmitPx)
+            g_maxSubmitPx = d.Width * d.Height;
+    }
     g_statReason = reason;
     g_statPassed++;
     if (eye >= 0 && eye < 2)
@@ -644,15 +715,36 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
     if (inW < 16 || inH < 16)
         return Pass(self, eye, tex, bounds, flags, R_BOUNDS);
 
+    /* Output = the game's own unmodded size. A changed size must hold for 4 frames before textures are re-made, so a
+     * frame where the render scale changed but the eye texture hasn't yet can't ask for a huge picture. */
     float scale = g_in.scale;
     if (!(scale >= 0.25f && scale <= 1.0f))
         scale = 1.0f;
     UINT outW = RoundU(inW / scale), outH = RoundU(inH / scale);
     if (outW > 8192 || outH > 8192)
         return Pass(self, eye, tex, bounds, flags, R_BOUNDS);
+    if (e->out && e->outFmt == d.Format && (outW != e->outW || outH != e->outH))
+    {
+        if (outW == e->candW && outH == e->candH)
+            e->candFrames++;
+        else
+        {
+            e->candW = outW;
+            e->candH = outH;
+            e->candFrames = 1;
+        }
+        if (e->candFrames < 4)
+        {
+            outW = e->outW;
+            outH = e->outH;
+        }
+    }
 
     int slice = d.ArraySize > 1 ? eye : 0;
-    if (!EnsureEyeOutputs(e, outW, outH, d.Format) || !EnsureEyeInput(e, tex->handle, slice, viewFormat))
+    int made = EnsureEyeOutputs(e, &g_eye[eye ^ 1], outW, outH, d.Format);
+    if (made < 0)
+        return Pass(self, eye, tex, bounds, flags, R_MEMORY);
+    if (!made || !EnsureEyeInput(e, tex->handle, slice, viewFormat))
         return Pass(self, eye, tex, bounds, flags, R_CREATE);
 
     EnsureMotion((g_in.flags & 2) ? g_in.motionTex : 0);
@@ -699,7 +791,7 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
 
     int write = e->cur ^ 1;
     void* srvs[3] = { e->inSrv, motionSrv, e->histSrv[e->cur] };
-    void* uavs[2] = { e->histUav[write], e->outUav[write] };
+    void* uavs[2] = { e->histUav[write], e->outUav };
     void* cbs[1] = { g_cb };
     void* samplers[1] = { g_sampler };
     CtxCSSetShader(g_ctx, g_cs);
@@ -735,6 +827,8 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
     full.vMin = flipV ? 1.0f : 0.0f;
     full.vMax = flipV ? 0.0f : 1.0f;
 
+    if (outW * outH > g_maxSubmitPx)
+        g_maxSubmitPx = outW * outH;
     g_statUpscaled++;
     g_statReason = R_NONE;
     g_inW = (int)inW;
@@ -745,12 +839,12 @@ static int HookSubmit(void* self, int eye, const VRTexture* tex, const VRBounds*
     if (flags & SUBMIT_TEXTURE_WITH_POSE)
     {
         VRTextureWithPose t = *(const VRTextureWithPose*)tex;
-        t.t.handle = e->out[write];
+        t.t.handle = e->out;
         t.t.eColorSpace = colorSpace;
         return g_origSubmit(self, eye, &t.t, &full, flags);
     }
     VRTexture t = *tex;
-    t.handle = e->out[write];
+    t.handle = e->out;
     t.eColorSpace = colorSpace;
     return g_origSubmit(self, eye, &t, &full, flags);
 }
@@ -767,9 +861,9 @@ static void OnRenderEvent(int eventId, void* data)
 
 /* ---- Exports -------------------------------------------------------------------------------------------------- */
 
-API int TU_ApiVersion(void) { return 1; }
+API int TU_ApiVersion(void) { return 2; }
 
-API const char* TU_Version(void) { return "1.1.1"; }
+API const char* TU_Version(void) { return "1.1.2"; }
 
 /* Compiles the shader and creates the fixed resources on the game's device (taken from any of its textures).
  * Device creation calls are free-threaded, so this runs on Unity's main thread. 0 = ok. */
@@ -851,6 +945,13 @@ API int TU_Init(void* anyTexture)
         return 6;
     }
 
+    void* dxgiDevice = 0;
+    void* adapter = 0;
+    if (QueryInterface(dev, &IID_DXGIDevice, &dxgiDevice) >= 0 && DxgiGetAdapter(dxgiDevice, &adapter) >= 0)
+        QueryInterface(adapter, &IID_DXGIAdapter3, &g_adapter3);
+    Release(adapter);
+    Release(dxgiDevice);
+
     void* ctx = 0;
     DevGetContext(dev, &ctx);
     g_dev = dev;
@@ -929,11 +1030,13 @@ API void TU_SetEnabled(int enabled) { g_enabled = enabled != 0; }
 API void* TU_GetEventFunc(void) { return (void*)OnRenderEvent; }
 
 /* [0] hooked, [1] frames upscaled, [2] frames passed through, [3] last pass-through reason (0 = upscaled),
- * [4..7] input w/h, output w/h, [8] input DXGI format, [9] input array size. */
+ * [4..7] input w/h, output w/h, [8] input DXGI format, [9] input array size,
+ * [10] free video memory at the last check (MB, -1 unknown), [11] what that check needed (MB). */
 API void TU_GetStats(int* out, int count)
 {
-    int v[10] = { g_hooked, g_statUpscaled, g_statPassed, g_statReason, g_inW, g_inH, g_outW, g_outH, g_inFmt, g_inArray };
-    for (int i = 0; i < count && i < 10; i++)
+    int v[12] = { g_hooked, g_statUpscaled, g_statPassed, g_statReason, g_inW, g_inH, g_outW, g_outH, g_inFmt, g_inArray,
+                  g_freeMb, g_needMb };
+    for (int i = 0; i < count && i < 12; i++)
         out[i] = v[i];
 }
 

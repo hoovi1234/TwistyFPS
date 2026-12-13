@@ -87,7 +87,7 @@ internal sealed class UpscalerPass : ScriptableRenderPass
             MotionTex = motionOk ? _motionCopyPtr : IntPtr.Zero,
             JitterX = Jitter.TextureX,
             JitterY = Jitter.TextureY,
-            Scale = EyeScale(),
+            Scale = SizeRatio(),
             Sharpness = Sharpness,
             Flags = (ResetHistory ? 1 : 0) | (motionOk ? 2 : 0),
         };
@@ -99,12 +99,19 @@ internal sealed class UpscalerPass : ScriptableRenderPass
         cmd.IssuePluginEventAndData(EventFunc, 1, slot);
     }
 
-    /// <summary>The scale the eye textures really have: URP treats a render scale within 0.05 of 1 as 1.</summary>
-    private static float EyeScale()
+    /// <summary>
+    /// Input size / output size for the helper: this frame's eye scale over the game's own unmodded one, so the
+    /// rebuilt picture is never bigger than the game would draw without TwistyFPS (and the VR runtime never needs a
+    /// bigger swapchain than it would for the unmodded game).
+    /// </summary>
+    private static float SizeRatio()
     {
-        float s = Optimizer.GraphicsTweaks.RenderScale;
-        return Mathf.Abs(1f - s) < 0.05f ? 1f : s;
+        float ratio = EyeScale(Optimizer.GraphicsTweaks.RenderScale) / EyeScale(Optimizer.GraphicsTweaks.GameRenderScale);
+        return Mathf.Clamp(ratio, 0.25f, 1f);
     }
+
+    /// <summary>The scale the eye textures really have: URP treats a render scale within 0.05 of 1 as 1.</summary>
+    private static float EyeScale(float s) => Mathf.Abs(1f - s) < 0.05f ? 1f : s;
 
     private bool EnsureMotionCopy(RenderTexture src)
     {
