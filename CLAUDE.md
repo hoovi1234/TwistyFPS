@@ -7,14 +7,15 @@ TwistyFPS is a client-side BepInEx 5 mod for Gorilla Tag (Unity 6000.2, URP, `ne
 ## Build
 
 - `dotnet build -c Release`. Every build copies the DLL to `Build/TwistyFPS-v<version>.dll` (version from `PluginInfo.cs`) and installs it as `BepInEx/plugins/TwistyFPS.dll` when that folder exists.
+- The native helper: `Native/build.sh` writes `Build/TwistyUpscaler.dll` (clang + lld for x86_64-pc-windows-msvc, no SDK, no CRT, `/Brepro` so the SHA-256 is stable). `Native/test/run.sh` tests it on a real D3D11 device under Proton Experimental's Wine + DXVK with a fake `openvr_api.dll`; run it after any change to `Native/`. It must print `upscaled=48 passed=0`, `CS slot 0 restored: yes` and a detail error well below bilinear's.
 - `Assembly-CSharp` and `Unity.RenderPipelines.Universal.Runtime` are publicized (the URP asset's shadow setters are internal).
-- There are no tests and the game can't be run from here. A warning-free build (analyzers and code style are enforced, `.editorconfig`) is the only automated check; say so when reporting changes.
+- The game can't be run from here. For the managed side a warning-free build (analyzers and code style are enforced, `.editorconfig`) is the only automated check; say so when reporting changes.
 
 ## The rule: no advantage, nothing visible to others
 
 Every change must only make this client draw less. Before adding one, check that it does none of these:
 
-- Sends anything (RPC, Photon property, event, web request). The README promises it sends nothing.
+- Sends anything (RPC, Photon property, event, web request). The README promises it sends nothing; the one exception it states is the helper download (`Upscaler/HelperInstaller.cs`), only when the player presses Install.
 - Changes timing or physics. `GorillaTagger.LateUpdate` sets `Time.fixedDeltaTime`, `Application.targetFrameRate`, `GTPlayer.velocityHistorySize` and `slideControl` from the headset refresh rate, so refresh rate, frame cap and fixed step are off limits. They are only read (the adaptive budget is `Time.fixedDeltaTime`).
 - Removes or thins anything from view: LOD bias or max LOD, layer cull distances, far clip, fog, post-processing or volumes (custom maps can use them for darkness), foliage, map objects. Any of these can make something see-through.
 - Alters the FPS other players see (`VRRig.PackCompetitiveData` sends `1/smoothDeltaTime`), or lets it exceed the refresh rate.
@@ -25,12 +26,26 @@ Every change must only make this client draw less. Before adding one, check that
 - Render scale is `UniversalRenderPipelineAsset.renderScale`: URP writes it into the XR display every frame, so the game's `XRSettings.eyeTextureResolutionScale` has no lasting effect. `XRSettings.renderViewportScale` only works through `ScalableBufferManager` (hardware dynamic resolution, not D3D11/DXVK), so it isn't used.
 - Shadows off at runtime is safe: when the shadows-off shader variants are stripped, URP binds an empty shadowmap (`MainLightShadowCasterPass.SetupForEmptyRendering`).
 - `Optimizer/ShoulderCamera.cs` disables only the shoulder `Camera` component (never its GameObject; the game finds it with `GetComponentInChildren<Camera>()`), only in VR, and hands it back while the LCK camera is out (`LckBodyCameraSpawner.OnCameraStateChange`) or the private UI room is up (`PrivateUIRoom.instance.inOverlay`).
-- Hotkeys read `UnityEngine.InputSystem.Keyboard.current`. `UI/StatsOverlay.cs` is IMGUI and stays disabled until shown, so it costs nothing otherwise.
+- Hotkeys read `UnityEngine.InputSystem.Keyboard.current`. `UI/SettingsMenu.cs` (F8) is IMGUI, disabled while closed; its controls write the config entries themselves (sliders in 0.05 steps).
+- `UI/SetupPanel.cs` follows Twisty's UI rules so the mods coexist: code-built quads and TMP, no colliders, fingertip hit-tests on `GorillaTagger.left/rightHandTriggerCollider`, faces toward -Z, `fontSize` = cm of cap height at local scale 0.14 (keep text at least 0.75 cm at 0.6 m: it must stay readable at low render scales), layer 27 if the headset camera draws it. `UI/StatsOverlay.cs` is IMGUI and stays disabled until shown, so it costs nothing otherwise.
 - Wrap Unity callbacks in try/catch and report with `Log.Once(key, ex)`; per-frame code must not allocate.
+
+## Temporal upscaler
+
+The game's build has none of URP's STP / TAA / FSR / post-processing shaders (checked in the game data), and a mod can't compile Unity shaders, so the upscaling happens outside Unity's pipeline:
+
+- In VR URP renders straight into the OpenVR eye textures; render scale shrinks those (`XRSystem.SetRenderScale`), and SteamVR's compositor stretches them. `Native/upscaler.c` hooks `IVRCompositor_026::Submit` (vtable slot 5 for _026; it moved in _029) and submits its own full-resolution RGBA16F texture per eye (ping-pong pair, so the compositor never reads one being written), preserving flipped bounds and `Submit_TextureWithPose`. Anything unexpected is passed through with a reason code.
+- D3D11 is called through COM vtable slots checked against mingw-w64's `d3d11.h`; check new slots the same way. The compute shader is HLSL in a C string, compiled at `TU_Init` with `d3dcompiler_47.dll` (Windows and Proton both have it; Proton's uses vkd3d-shader, so keep the HLSL plain cs_5_0). Save and restore every compute binding the hook touches.
+- Per frame, `Upscaler/UpscalerPass.cs` (Render Graph unsafe pass; the game runs Render Graph, not compatibility mode) asks for motion vectors, copies them into a persistent texture (no per-frame `GetNativeTexturePtr`, which syncs the render thread), and sends `FrameInputs` (layout shared with the C struct) through `IssuePluginEventAndData`. The event and `Submit` both run on Unity's render thread, in order.
+- Jitter: `Upscaler/Jitter.cs` postfixes `TemporalAA.CalculateJitterMatrix` for the headset camera only. Texel (i, j) holds the scene at `(i + 0.5, j + 0.5) - (TextureX, TextureY)`; the test proved the helper's side of that (a wrong sign on either axis is worse than bilinear). The Y sign follows URP's single-pass path, which applies the jitter before the render-into-texture flip; `Upscaler.FlipJitterY` exists because that part couldn't be tested in the game.
+- `Upscaler/TemporalUpscaler.cs` only lowers the render scale (`ScaleOverride`, applied through the profile) and turns jitter on while the helper's counters show most frames upscaled; otherwise the picture is the normal one.
+- The helper API is versioned (`TU_ApiVersion` / `Helper.ApiVersion`); bump both when an export or `FrameInputs` changes. The helper lives in `BepInEx/TwistyFPS/`, not `plugins` (BepInEx would try to read it as a managed plugin).
 
 ## Releases
 
 - Private repo `hoovi1234/TwistyFPS`; commit directly to `main`.
-- Bump `Constants.Version` in `PluginInfo.cs`, update the README, commit as `vX.Y.Z: <summary>`, tag `vX.Y.Z`, push, then `gh release create vX.Y.Z Build/TwistyFPS-vX.Y.Z.dll` with notes like earlier releases (changes, install steps that say to delete older `TwistyFPS*.dll`, SHA-256 of the DLL).
+- Bump `Constants.Version` in `PluginInfo.cs`, update the README, commit as `vX.Y.Z: <summary>`, tag `vX.Y.Z`, push, then `gh release create vX.Y.Z Build/TwistyFPS-vX.Y.Z.dll Build/TwistyUpscaler.dll` with notes like earlier releases (changes, install steps that say to delete older `TwistyFPS*.dll`, SHA-256 of both DLLs).
+- Every release ships the helper, and `HelperInstaller.Url` points at this version's release asset. When `Native/` changes, rebuild it, run the test, and set `HelperInstaller.Sha256` to the new hash (and `TU_Version`) before building the mod.
+- The repo is public, and the website https://twisty.sea-tf.win has a TwistyFPS section with a download link that follows the latest release (`../twisty-site`; its own rules are in the root `CLAUDE.md`).
 
 To check a game API, decompile with `ilspycmd` into the scratchpad (install it there with `dotnet tool install ilspycmd --tool-path <scratchpad>/tools`, never globally).

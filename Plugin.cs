@@ -4,6 +4,7 @@ using BepInEx;
 using BepInEx.Logging;
 using TwistyFPS.Config;
 using TwistyFPS.Optimizer;
+using TwistyFPS.Patches;
 using UnityEngine;
 
 namespace TwistyFPS;
@@ -19,6 +20,7 @@ public class Plugin : BaseUnityPlugin
     {
         Log = Logger;
         Settings.Init(Config);
+        HarmonyPatches.Patch();
         GorillaTagger.OnPlayerSpawned(Init);
     }
 
@@ -42,6 +44,7 @@ public class Plugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        HarmonyPatches.Unpatch();
         if (_root != null)
             Destroy(_root);
     }

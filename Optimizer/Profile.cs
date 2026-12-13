@@ -30,6 +30,10 @@ public readonly struct Profile
         TwoBoneSkinning = twoBoneSkinning;
     }
 
+    /// <summary>The same limits with a different render scale (the upscaler's input scale).</summary>
+    public Profile WithRenderScale(float renderScale) =>
+        new(renderScale, Msaa, Shadows, LightsPerObject, TextureReduction, Hdr, Anisotropic, TwoBoneSkinning);
+
     public static Profile For(Preset preset) => preset switch
     {
         Preset.Balanced => new Profile(0.9f, 2, ShadowLevel.Reduced, 4, 0, hdr: true, anisotropic: true, twoBoneSkinning: false),

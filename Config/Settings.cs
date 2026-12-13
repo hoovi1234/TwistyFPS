@@ -16,6 +16,18 @@ public enum Preset
     Custom,
 }
 
+public enum UpscaleQuality
+{
+    /// <summary>Renders at 77% per axis.</summary>
+    Quality,
+    /// <summary>Renders at 67% per axis (the default).</summary>
+    Balanced,
+    /// <summary>Renders at 58% per axis.</summary>
+    Performance,
+    /// <summary>Renders at 50% per axis.</summary>
+    UltraPerformance,
+}
+
 public enum ShadowLevel
 {
     /// <summary>Leave the game's shadows alone.</summary>
@@ -37,16 +49,24 @@ public static class Settings
     private const string Resolution = "Resolution";
     private const string Desktop = "Desktop";
     private const string Custom = "Custom";
+    private const string Upscaler = "Upscaler";
 
     public static ConfigEntry<bool> Enabled = null!;
     public static ConfigEntry<Preset> Profile = null!;
     public static ConfigEntry<Key> ToggleKey = null!;
     public static ConfigEntry<Key> StatsKey = null!;
+    public static ConfigEntry<Key> MenuKey = null!;
 
     public static ConfigEntry<bool> Adaptive = null!;
     public static ConfigEntry<float> MinRenderScale = null!;
 
     public static ConfigEntry<bool> ThirdPersonView = null!;
+
+    public static ConfigEntry<bool> UpscalerEnabled = null!;
+    public static ConfigEntry<UpscaleQuality> UpscalerQuality = null!;
+    public static ConfigEntry<float> UpscalerSharpness = null!;
+    public static ConfigEntry<bool> UpscalerSetupPrompt = null!;
+    public static ConfigEntry<bool> UpscalerFlipJitterY = null!;
 
     public static ConfigEntry<float> CustomRenderScale = null!;
     public static ConfigEntry<int> CustomMsaa = null!;
@@ -70,6 +90,9 @@ public static class Settings
         StatsKey = cfg.Bind(General, "StatsKey", Key.F10,
             "Desktop key that shows or hides the frame-time readout in the game window.");
 
+        MenuKey = cfg.Bind(General, "MenuKey", Key.F8,
+            "Desktop key that opens the settings menu in the game window.");
+
         Adaptive = cfg.Bind(Resolution, "Adaptive", true,
             "Lower the render resolution while frames miss the headset's refresh rate, and raise it again (up to the preset's scale) when there is headroom. Changes are spaced a few seconds apart.");
         MinRenderScale = cfg.Bind(Resolution, "MinRenderScale", 0.6f, new ConfigDescription(
@@ -77,6 +100,17 @@ public static class Settings
 
         ThirdPersonView = cfg.Bind(Desktop, "ThirdPersonView", false,
             "Keep rendering the game's third-person camera to the desktop window while in VR. Off: the window shows your VR view instead, which saves drawing the whole scene a second time every frame. It is always kept on while the game itself needs it (the LCK camera tablet, the account/age-check screens) and when no headset is active.");
+
+        UpscalerEnabled = cfg.Bind(Upscaler, "Enabled", true,
+            "Temporal upscaling in VR: render fewer pixels and rebuild a full-resolution picture from several frames. Needs the TwistyUpscaler helper (the setup screen or the F8 menu installs it).");
+        UpscalerQuality = cfg.Bind(Upscaler, "Quality", UpscaleQuality.Balanced,
+            "How much smaller the game renders before upscaling: Quality 77%, Balanced 67%, Performance 58%, UltraPerformance 50% (per axis). Replaces the preset's render scale while the upscaler runs.");
+        UpscalerSharpness = cfg.Bind(Upscaler, "Sharpness", 0.25f, new ConfigDescription(
+            "Edge sharpening of the upscaled picture.", new AcceptableValueRange<float>(0f, 1f)));
+        UpscalerSetupPrompt = cfg.Bind(Upscaler, "SetupPrompt", true,
+            "Show the setup screen in VR when the upscaler helper isn't installed.");
+        UpscalerFlipJitterY = cfg.Bind(Upscaler, "FlipJitterY", false,
+            "Troubleshooting only: flips the vertical direction of the camera's sub-pixel jitter. Try it if the upscaled picture shimmers or looks softer than with the upscaler off.");
 
         CustomRenderScale = cfg.Bind(Custom, "RenderScale", 0.8f, new ConfigDescription(
             "Fraction of the game's render resolution (per axis).", new AcceptableValueRange<float>(0.4f, 1f)));
@@ -95,10 +129,11 @@ public static class Settings
         CustomTwoBoneSkinning = cfg.Bind(Custom, "TwoBoneSkinning", true,
             "Skin animated meshes with at most two bones per vertex.");
 
-        // Key bindings are read every frame; everything else changes the applied profile.
+        // Keys and the upscaler's per-frame values are read every frame; everything else changes the applied profile.
         cfg.SettingChanged += (_, e) =>
         {
-            if (e.ChangedSetting != ToggleKey && e.ChangedSetting != StatsKey)
+            if (e.ChangedSetting != ToggleKey && e.ChangedSetting != StatsKey && e.ChangedSetting != MenuKey
+                && e.ChangedSetting != UpscalerSharpness && e.ChangedSetting != UpscalerSetupPrompt && e.ChangedSetting != UpscalerFlipJitterY)
                 Changed?.Invoke();
         };
     }

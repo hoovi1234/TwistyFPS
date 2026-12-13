@@ -1,0 +1,285 @@
+using System;
+using TwistyFPS.Config;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+namespace TwistyFPS.Upscaler;
+
+/// <summary>
+/// Runs the temporal upscaler: loads the helper, hooks the compositor, enqueues <see cref="UpscalerPass"/> on the
+/// headset camera, and watches the helper's counters. The render scale only drops to the quality's scale
+/// (<see cref="ScaleOverride"/>) and the camera only jitters while frames are confirmed upscaled, so if anything
+/// goes wrong the game keeps its normal picture. Main thread; ticked by <c>FpsOptimizer</c>.
+/// </summary>
+internal sealed class TemporalUpscaler
+{
+    public enum Phase
+    {
+        /// <summary>Switched off, or no headset.</summary>
+        Off,
+        NotInstalled,
+        Installing,
+        /// <summary>Loading, hooking or the helper failed; see <see cref="Detail"/>.</summary>
+        Error,
+        /// <summary>Hooked, waiting for the first upscaled frames.</summary>
+        Starting,
+        Running,
+        /// <summary>Hooked, but the helper passes frames through; see <see cref="Detail"/>.</summary>
+        PassingThrough,
+    }
+
+    private const float PollInterval = 0.5f;
+    private const float StallSeconds = 2f;
+
+    private readonly int[] _stats = new int[10];
+    private UpscalerPass? _pass;
+    private Camera? _camera;
+    private bool _initDone;
+    private bool _hooked;
+    private bool _subscribed;
+    private string? _error;
+    private RenderTexture? _probe;
+    private float _poll;
+    private float _sinceProgress;
+    private int _lastUpscaled = -1;
+    private int _lastPassed;
+    private UpscaleQuality _quality;
+    private bool _running;
+
+    public Phase Current { get; private set; } = Phase.Off;
+    public string Detail { get; private set; } = "";
+
+    /// <summary>Raised when <see cref="ScaleOverride"/> changes, so the preset is re-applied.</summary>
+    public event Action? ScaleChanged;
+
+    /// <summary>The render scale to use instead of the preset's, while frames are being upscaled.</summary>
+    public float? ScaleOverride => _running ? QualityScale(Settings.UpscalerQuality.Value) : null;
+
+    public int InputWidth => _stats[4];
+    public int InputHeight => _stats[5];
+    public int OutputWidth => _stats[6];
+    public int OutputHeight => _stats[7];
+    public int FramesUpscaled => _stats[1];
+
+    public static float QualityScale(UpscaleQuality q) => q switch
+    {
+        UpscaleQuality.Quality => 0.77f,
+        UpscaleQuality.Performance => 0.58f,
+        UpscaleQuality.UltraPerformance => 0.5f,
+        _ => 0.67f,
+    };
+
+    /// <summary>Clears a sticky error so the next tick tries again (the menu's Retry).</summary>
+    public void Retry()
+    {
+        _error = null;
+        _lastUpscaled = -1;
+    }
+
+    public void Tick(float dt)
+    {
+        bool want = Settings.Enabled.Value && Settings.UpscalerEnabled.Value && XrActive();
+
+        if (HelperInstaller.Busy)
+        {
+            Stop();
+            Set(Phase.Installing, "");
+            return;
+        }
+        if (!Helper.Installed)
+        {
+            Stop();
+            Set(Phase.NotInstalled, HelperInstaller.Current == HelperInstaller.State.Failed ? HelperInstaller.Error ?? "" : "");
+            return;
+        }
+        if (!want)
+        {
+            Stop();
+            Set(Phase.Off, "");
+            return;
+        }
+        if (_error != null)
+        {
+            Stop();
+            Set(Phase.Error, _error);
+            return;
+        }
+        if (!Start())
+            return;
+
+        _pass!.Sharpness = Settings.UpscalerSharpness.Value;
+        if (_quality != Settings.UpscalerQuality.Value)
+        {
+            _quality = Settings.UpscalerQuality.Value;
+            _pass.ResetHistory = true;
+        }
+
+        _poll -= dt;
+        _sinceProgress += dt;
+        if (_poll > 0f)
+            return;
+        _poll = PollInterval;
+
+        Helper.Stats(_stats);
+        int upscaled = _stats[1] - _lastUpscaled, passed = _stats[2] - _lastPassed;
+        bool firstPoll = _lastUpscaled < 0;
+        _lastUpscaled = _stats[1];
+        _lastPassed = _stats[2];
+        if (firstPoll)
+            return;
+        if (upscaled > 0)
+            _sinceProgress = 0f;
+
+        // Healthy: frames keep being upscaled, and most of this window's frames were.
+        bool running = _sinceProgress < StallSeconds && upscaled > 0 && upscaled >= passed;
+        if (running)
+            Set(Phase.Running, "");
+        else if (_stats[1] == 0 && _sinceProgress < StallSeconds * 2f)
+            Set(Phase.Starting, "");
+        else
+            Set(Phase.PassingThrough, "The helper is passing frames through: " + Helper.Reason(_stats[3])
+                + " (eye texture format " + _stats[8] + ", " + _stats[9] + " slice(s)).");
+        SetRunning(running);
+    }
+
+    /// <summary>Loads, initializes and hooks as needed, then turns the helper on. False on failure (sticky error).</summary>
+    private bool Start()
+    {
+        if (!Helper.Loaded)
+        {
+            string? why = Helper.Load();
+            if (why != null)
+                return Fail(why);
+        }
+
+        if (!_initDone)
+        {
+            _probe ??= new RenderTexture(4, 4, 0) { name = "TwistyFPS device probe", hideFlags = HideFlags.HideAndDontSave };
+            if (!_probe.IsCreated())
+                _probe.Create();
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+                return Fail("The upscaler needs Direct3D 11; the game is running on " + SystemInfo.graphicsDeviceType + ".");
+            if (Helper.Init(_probe.GetNativeTexturePtr()) != 0)
+                return Fail(Helper.Status());
+            _initDone = true;
+        }
+
+        if (!_hooked)
+        {
+            if (Helper.Hook() != 0)
+                return Fail(Helper.Status());
+            _hooked = true;
+        }
+
+        _camera = MainCamera();
+        if (_camera == null)
+            return false;
+        Jitter.Target = _camera;
+
+        if (_pass == null)
+        {
+            _pass = new UpscalerPass { EventFunc = Helper.EventFunc, ResetHistory = true };
+            _quality = Settings.UpscalerQuality.Value;
+        }
+        if (!_subscribed)
+        {
+            RenderPipelineManager.beginCameraRendering += OnBeginCamera;
+            _subscribed = true;
+            Set(Phase.Starting, "");
+            _sinceProgress = 0f;
+            _lastUpscaled = -1;
+            _pass.ResetHistory = true;
+        }
+        Helper.SetEnabled(true);
+        return true;
+    }
+
+    private bool Fail(string why)
+    {
+        _error = string.IsNullOrEmpty(why) ? "The helper failed without saying why." : why;
+        Stop();
+        Set(Phase.Error, _error);
+        return false;
+    }
+
+    /// <summary>Back to the normal picture: no pass, no jitter, helper passing through.</summary>
+    private void Stop()
+    {
+        if (_subscribed)
+        {
+            RenderPipelineManager.beginCameraRendering -= OnBeginCamera;
+            _subscribed = false;
+        }
+        if (Helper.Loaded)
+            Helper.SetEnabled(false);
+        SetRunning(false);
+    }
+
+    private void SetRunning(bool running)
+    {
+        Jitter.Active = running;
+        if (!running)
+            Jitter.Clear();
+        if (running == _running)
+            return;
+        _running = running;
+        if (_pass != null)
+            _pass.ResetHistory = true;
+        Log.Info(running ? "Upscaler running." : "Upscaler stopped; normal rendering.");
+        ScaleChanged?.Invoke();
+    }
+
+    private void Set(Phase phase, string detail)
+    {
+        if (phase == Current && detail == Detail)
+            return;
+        Current = phase;
+        Detail = detail;
+        if (phase is Phase.Error or Phase.PassingThrough)
+            Log.Warn("Upscaler: " + detail);
+    }
+
+    private void OnBeginCamera(ScriptableRenderContext context, Camera camera)
+    {
+        try
+        {
+            if (camera != _camera || _pass == null)
+                return;
+            camera.GetUniversalAdditionalCameraData().scriptableRenderer.EnqueuePass(_pass);
+        }
+        catch (Exception ex)
+        {
+            Log.Once("upscaler.enqueue", ex);
+        }
+    }
+
+    private static Camera? MainCamera()
+    {
+        var tagger = GorillaTagger.Instance;
+        return tagger != null && tagger.mainCamera != null ? tagger.mainCamera.GetComponent<Camera>() : null;
+    }
+
+    private static bool XrActive()
+    {
+        var tagger = GorillaTagger.Instance;
+        return tagger != null && tagger.xrSubsystemIsActive;
+    }
+
+    /// <summary>Unhooks and frees what this owns (plugin teardown).</summary>
+    public void Shutdown()
+    {
+        Stop();
+        if (_hooked)
+            Helper.Unhook();
+        _hooked = false;
+        _pass?.Release();
+        _pass = null;
+        if (_probe != null)
+        {
+            _probe.Release();
+            UnityEngine.Object.Destroy(_probe);
+            _probe = null;
+        }
+    }
+}

@@ -4,11 +4,13 @@ A client-side frame-rate mod for Gorilla Tag (BepInEx 5) for weak PCs. It lowers
 
 ## Features
 
+- **Temporal upscaling in VR.** The game renders at 67% of your headset's resolution (adjustable), and a small helper rebuilds a full-resolution picture from several frames before SteamVR shows it. That's sharper than simply rendering smaller; the rebuild itself costs a little GPU time. The first time, a setup screen in the game offers to install the helper. [How it works](#temporal-upscaler).
 - **No second render in VR.** The game draws the whole scene twice on PC: once for your headset and once more for a third-person view in the desktop window. TwistyFPS turns that extra camera off while you're in VR, which is the biggest single saving. The game gets it back whenever it needs it.
 - **Adaptive resolution.** When frames start missing your headset's refresh rate, the render scale drops a little at a time. It climbs back when your PC catches up, so you keep the sharpest picture your PC can hold.
 - **Three presets plus Custom.** Balanced, Performance (default) and Potato trim render scale, MSAA, shadows, lights, texture size, HDR, filtering and skinning. Custom lets you set each one yourself.
 - **Only ever lowers.** Every value is a ceiling on the game's own setting, so nothing gets more expensive than it was.
 - **Zero advantage.** It sends nothing, leaves physics, timing and the frame cap alone, never removes fog or objects, and never fakes the FPS other players see. [Details below](#fair-by-design).
+- **Settings menu on F8.** Change the preset, the upscaler's quality and sharpness, and everything else from the desktop window, with no restart.
 - **Compare live.** **F9** switches between the mod's settings and the game's own. **F10** shows FPS, frame time, GPU time and the current render scale.
 - **Clean undo.** Turning it off puts back the game's exact original settings.
 - **Works alongside Twisty.**
@@ -17,9 +19,9 @@ A client-side frame-rate mod for Gorilla Tag (BepInEx 5) for weak PCs. It lowers
 
 TwistyFPS only changes how your client **draws** the picture. It does not:
 
-- **send anything.** No RPCs, no custom properties, no network calls of any kind, so nothing TwistyFPS does is visible to other players.
+- **send anything.** No RPCs, no custom properties, nothing to other players or the game's servers, so nothing TwistyFPS does is visible to anyone else. The one network request is the upscaler helper's download, from this project's GitHub release, and only when you press Install.
 - **touch movement or physics.** The game derives its physics step, hand velocity history and slide control from your headset's refresh rate. TwistyFPS never changes the refresh rate, the frame cap (`Application.targetFrameRate`), `Time.fixedDeltaTime` or anything on your player.
-- **make anything disappear.** No LOD, culling distance, fog, post-processing, far clip plane or map object is touched, so nothing becomes see-through and no one becomes easier to spot. Lower resolution and no shadows make the picture slightly worse, never more revealing.
+- **make anything disappear.** No LOD, culling distance, fog, post-processing, far clip plane or map object is touched, so nothing becomes see-through and no one becomes easier to spot. Lower resolution and no shadows make the picture slightly worse, never more revealing. The upscaler only rebuilds the picture the game drew; its sub-pixel camera jitter changes the projection, never where your head or camera is, and nothing about it is sent.
 - **fake your FPS.** The game sends your real FPS to other players (it is part of your rig's "competitive data", and scoreboard mods show it). TwistyFPS leaves that number alone. A higher FPS from this mod is the same as having a faster PC, and it can never exceed your headset's refresh rate because the game's own cap is kept.
 
 ## What it does
@@ -42,8 +44,32 @@ On top of the preset:
 - **Third-person camera off in VR.** On PC the game renders the whole scene a second time, from behind your gorilla, just for the desktop window. TwistyFPS switches that camera off while a headset is active, so the window shows your VR view instead. That saves the largest single amount of work. The camera stays on when the game needs it: while the LCK camera tablet is out (it shows its view on the monitor) and during the account/age-check screens. If you stream or record the desktop window (OBS, Twisty's screen REC), set `Desktop.ThirdPersonView = true`.
 - **Adaptive resolution** (on by default). While frames miss your headset's refresh rate, the render scale drops in 0.05 steps, down to `Resolution.MinRenderScale` (0.6). When there is headroom again it climbs back, never above the preset's scale. Each change briefly re-creates the eye textures, so changes are at least 3 seconds apart. If the game exposes GPU timings it follows those, and leaves the resolution alone when the CPU is the bottleneck. Otherwise it counts missed frames and probes upward after quiet stretches.
 
+## Temporal upscaler
+
+In VR the game renders straight into your headset's eye textures, and SteamVR stretches them to the display. With the upscaler on:
+
+1. The game renders at the quality's scale (Balanced: 67% per axis), and the camera shifts by a different fraction of a pixel each frame, so consecutive frames see different detail.
+2. TwistyFPS asks the game's renderer for motion vectors (how each pixel moved since the last frame) and hands them, with that frame's shift, to the helper.
+3. The helper, `TwistyUpscaler.dll`, sits where the game hands each eye's picture to SteamVR. It combines the new low-resolution frame with its own full-resolution history (moved along the motion vectors and clamped to the new frame's colours, so moving things don't smear), sharpens a little, and gives SteamVR the full-resolution result.
+
+The game itself can't do this: its build leaves out the shaders Unity's own upscaler (STP) needs, and a mod can't compile shaders. So the helper is a small native DLL that compiles its own shader when it starts, with the `d3dcompiler_47.dll` that comes with Windows (and with Proton). It runs inside the game rather than as a separate program, because passing every frame to another process would add latency, which is bad in VR.
+
+| Quality | Renders at (per axis) |
+|---|---|
+| Quality | 77% |
+| **Balanced** (default) | 67% |
+| Performance | 58% |
+| UltraPerformance | 50% |
+
+- **Setup.** When the upscaler is on and the helper isn't installed, a screen appears in front of you a few seconds after you spawn: **INSTALL** downloads it (16 KB, from this project's release, checked against a fixed SHA-256) into `BepInEx/TwistyFPS/`. **NOT NOW** hides it until the next start, **DON'T ASK** turns the screen off. The F8 menu has the same Install button.
+- **Safe by default.** The render scale only drops and the camera only jitters while the helper is confirmed to be upscaling frames. If it can't (another graphics API, an OpenVR version it doesn't know, an unusual eye-texture format), it passes frames through untouched, the game keeps its normal picture, and the F8 menu says why.
+- **Requirements.** Direct3D 11 (the game's default) and SteamVR/OpenVR (how the Steam version runs). It's built to work under Proton on Linux too: the helper is tested on Proton's Wine and DXVK, with a stand-in for SteamVR.
+- **The desktop window** shows the low-resolution, jittered frame, not the upscaled one; your headset gets the upscaled one.
+- **If the upscaled picture shimmers or looks softer than with the upscaler off**, set `Upscaler.FlipJitterY = true` and tell us: the vertical direction of the jitter depends on how the game's renderer flips its textures, which could only be worked out from its code, not tested in the game.
+
 ## Keys (desktop window focused)
 
+- **F8**: opens the settings menu.
 - **F9**: turns the optimizations on or off, so you can compare. Off restores the game's exact settings.
 - **F10**: shows or hides a frame-time readout in the window: FPS, frame time, the frame budget, GPU time (when available), missed frames, the current render scale, and whether the third-person camera is off.
 
@@ -51,22 +77,28 @@ On top of the preset:
 
 1. Install [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) (x64) in your Gorilla Tag folder and start the game once.
 2. Download `TwistyFPS-v<version>.dll` from Releases, put it in `Gorilla Tag/BepInEx/plugins` and delete any older `TwistyFPS*.dll` there.
-3. Start the game. `BepInEx/LogOutput.log` shows a line like `Applied Performance (game -> now): render scale 1.00 -> 0.80, MSAA 4 -> 2, ...`, which tells you what changed.
+3. Start the game. In VR, the setup screen offers to install the upscaler helper (or put `TwistyUpscaler.dll` from the same release in `Gorilla Tag/BepInEx/TwistyFPS/` yourself; not in `plugins`).
+4. `BepInEx/LogOutput.log` shows a line like `Applied Performance (game -> now): render scale 1.00 -> 0.80, MSAA 4 -> 2, ...`, which tells you what changed.
 
 It works alongside Twisty.
 
 ## Settings
 
-`BepInEx/config/com.hoovi1234.twistyfps.cfg`, created on first start. Changes made through a configuration manager apply immediately; edits to the file apply on the next start.
+`BepInEx/config/com.hoovi1234.twistyfps.cfg`, created on first start. The F8 menu and configuration managers apply changes immediately; edits to the file apply on the next start.
 
 | Section | Key | Default | |
 |---|---|---|---|
 | General | `Enabled` | `true` | Apply the optimizations (F9 flips this). |
 | General | `Preset` | `Performance` | `Balanced`, `Performance`, `Potato` or `Custom`. |
-| General | `ToggleKey` / `StatsKey` | `F9` / `F10` | Input System key names; `None` disables. |
+| General | `MenuKey` / `ToggleKey` / `StatsKey` | `F8` / `F9` / `F10` | Input System key names; `None` disables. |
 | Resolution | `Adaptive` | `true` | Adaptive resolution (see above). |
 | Resolution | `MinRenderScale` | `0.6` | Lowest scale adaptive mode uses (0.4 to 1). |
 | Desktop | `ThirdPersonView` | `false` | Keep the third-person desktop camera in VR. |
+| Upscaler | `Enabled` | `true` | Temporal upscaling in VR (needs the helper). |
+| Upscaler | `Quality` | `Balanced` | `Quality`, `Balanced`, `Performance` or `UltraPerformance` (table above). Replaces the preset's render scale while it runs. |
+| Upscaler | `Sharpness` | `0.25` | Edge sharpening, 0 to 1. |
+| Upscaler | `SetupPrompt` | `true` | Show the setup screen in VR while the helper is missing. |
+| Upscaler | `FlipJitterY` | `false` | Troubleshooting only (see above). |
 | Custom | `RenderScale`, `Msaa`, `Shadows`, `LightsPerObject`, `TextureReduction`, `Hdr`, `AnisotropicFiltering`, `TwoBoneSkinning` | | Used only with `Preset = Custom`. |
 
 ## Build
@@ -76,3 +108,12 @@ dotnet build -c Release
 ```
 
 Game assemblies are referenced from `$(GamePath)/Gorilla Tag_Data/Managed` (the Steam path on Linux or Windows by default; override with `-p:GamePath=...`). The build writes `Build/TwistyFPS-v<version>.dll` and, when `BepInEx/plugins` exists, installs `BepInEx/plugins/TwistyFPS.dll`.
+
+The helper is C without a C runtime, built with clang and lld (no Windows SDK needed), reproducibly:
+
+```
+Native/build.sh        # writes Build/TwistyUpscaler.dll
+Native/test/run.sh     # tests it on a real D3D11 device under Proton's Wine + DXVK
+```
+
+The test drives the helper like the game would, with a fake OpenVR compositor: the shader compiles, the hook installs, frames come out at 2x, the game's GPU state is restored, and jittered frames recover detail (about half the error of a bilinear upscale).
