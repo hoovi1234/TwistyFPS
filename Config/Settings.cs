@@ -110,7 +110,7 @@ public static class Settings
         UpscalerSetupPrompt = cfg.Bind(Upscaler, "SetupPrompt", true,
             "Show the setup screen in VR when the upscaler helper isn't installed.");
         UpscalerFlipJitterY = cfg.Bind(Upscaler, "FlipJitterY", false,
-            "Flips the vertical direction of the camera's sub-pixel jitter. Try it if the upscaled picture wobbles, shimmers or looks softer than with the upscaler off (also in the F8 menu).");
+            "Troubleshooting only: reverses the vertical direction of the jitter TwistyFPS reports to the helper. The helper works out the right direction from the frames itself (since 1.1.4), so this only changes its starting guess.");
 
         CustomRenderScale = cfg.Bind(Custom, "RenderScale", 0.8f, new ConfigDescription(
             "Fraction of the game's render resolution (per axis).", new AcceptableValueRange<float>(0.4f, 1f)));

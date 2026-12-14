@@ -43,7 +43,9 @@ internal sealed class TemporalUpscaler
     private const float StableSeconds = 20f;
     private const float MinInputScale = 0.4f;
 
-    private readonly int[] _stats = new int[12];
+    private readonly int[] _stats = new int[23];
+    private int _loggedMotion = -1;
+    private int _loggedJitter = -1;
     private UpscalerPass? _pass;
     private Camera? _camera;
     private bool _initDone;
@@ -84,6 +86,24 @@ internal sealed class TemporalUpscaler
     public int OutputWidth => _stats[6];
     public int OutputHeight => _stats[7];
     public int FramesUpscaled => _stats[1];
+
+    /// <summary>
+    /// What the helper has worked out from the frames (it compares how well each direction lines the history up with
+    /// the new frame): how to follow the game's motion vectors, and whether the jitter's vertical direction is the
+    /// reverse of what TwistyFPS reports. Empty until enough has moved.
+    /// </summary>
+    public string Directions => _stats[14] == 0 && _stats[15] == 0 ? ""
+        : "Motion vectors: " + MotionWords(_stats[12]) + (_stats[14] == 0 ? " (nothing has moved yet)" : "")
+          + ". Jitter: " + (_stats[13] != 0 ? "vertically reversed" : "as reported") + ".";
+
+    private static string MotionWords(int h) => h switch
+    {
+        1 => "vertically reversed",
+        2 => "horizontally reversed",
+        3 => "reversed",
+        4 => "ignored (they don't match the picture)",
+        _ => "as reported",
+    };
 
     public static float QualityScale(UpscaleQuality q) => q switch
     {
@@ -168,9 +188,12 @@ internal sealed class TemporalUpscaler
             return;
         if (upscaled > 0)
             _sinceProgress = 0f;
+        LogDirections();
 
-        // Healthy: frames keep being upscaled, and most of this window's frames were.
-        bool running = _sinceProgress < StallSeconds && upscaled > 0 && upscaled >= passed;
+        // Healthy: frames keep being upscaled, and nearly all of this window's were. Jitter is only invisible in an
+        // upscaled frame: a passed-through one shows it raw, and with one eye upscaled and the other passed through
+        // (1.1.2 counted that as running) the picture shakes. A few passed frames are normal around a size change.
+        bool running = _sinceProgress < StallSeconds && upscaled > 0 && passed * 10 <= upscaled;
         _stableFor = running ? _stableFor + PollInterval : 0f;
         if (_guardArmed && _stableFor >= StableSeconds)
         {
@@ -188,6 +211,18 @@ internal sealed class TemporalUpscaler
             Set(Phase.PassingThrough, "The helper is passing frames through: " + Helper.Reason(_stats[3])
                 + " (eye texture format " + _stats[8] + ", " + _stats[9] + " slice(s)).");
         SetRunning(running);
+    }
+
+    /// <summary>Logs the helper's direction findings when they change: they tell how the game really reports them.</summary>
+    private void LogDirections()
+    {
+        int motion = _stats[14] > 0 ? _stats[12] : -1, jitter = _stats[15] > 0 ? _stats[13] : -1;
+        if (motion == _loggedMotion && jitter == _loggedJitter)
+            return;
+        _loggedMotion = motion;
+        _loggedJitter = jitter;
+        Log.Info("Upscaler directions: " + Directions + " (scores x10000: motion " + _stats[16] + " / " + _stats[17] + " / "
+            + _stats[18] + " / " + _stats[19] + " / " + _stats[20] + ", jitter " + _stats[21] + " / " + _stats[22] + ")");
     }
 
     /// <summary>Loads, initializes and hooks as needed, then turns the helper on. False on failure (sticky error).</summary>

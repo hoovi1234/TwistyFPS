@@ -109,6 +109,8 @@ internal sealed class SettingsMenu : MonoBehaviour
                 break;
             case TemporalUpscaler.Phase.Running:
                 GUILayout.Label("Running: " + up.InputWidth + "x" + up.InputHeight + " -> " + up.OutputWidth + "x" + up.OutputHeight + " per eye.", _wrap);
+                if (up.Directions.Length > 0)
+                    GUILayout.Label(up.Directions, _wrap);
                 break;
             case TemporalUpscaler.Phase.PassingThrough:
                 GUILayout.Label(up.Detail, _wrap);
@@ -123,7 +125,6 @@ internal sealed class SettingsMenu : MonoBehaviour
         GUILayout.Label("Draws " + Percent(FpsOptimizer.UpscalerInputScale(preset)) + " per axis while upscaling (the preset alone: "
             + Percent(Mathf.Min(preset.RenderScale, GraphicsTweaks.GameRenderScale)) + "); the headset gets the game's full size. Adaptive resolution pauses meanwhile.", _wrap);
         Slider(Settings.UpscalerSharpness, "Sharpness", 0f, 1f);
-        Toggle(Settings.UpscalerFlipJitterY, "Flip jitter vertically (try it if the picture wobbles)");
     }
 
     private static string Percent(float scale) => Mathf.RoundToInt(scale * 100f).ToString(CultureInfo.InvariantCulture) + "%";

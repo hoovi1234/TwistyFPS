@@ -13,7 +13,7 @@ namespace TwistyFPS.Upscaler;
 internal static class Helper
 {
     /// <summary>The helper API this build speaks (<c>TU_ApiVersion</c>).</summary>
-    public const int ApiVersion = 2;
+    public const int ApiVersion = 3;
 
     public static string Folder => Path.Combine(Paths.BepInExRootPath, Constants.Name);
     public static string DllPath => Path.Combine(Folder, "TwistyUpscaler.dll");
