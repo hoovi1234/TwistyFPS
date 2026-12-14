@@ -104,13 +104,13 @@ public static class Settings
         UpscalerEnabled = cfg.Bind(Upscaler, "Enabled", true,
             "Temporal upscaling in VR: render fewer pixels and rebuild a full-resolution picture from several frames. Needs the TwistyUpscaler helper (the setup screen or the F8 menu installs it).");
         UpscalerQuality = cfg.Bind(Upscaler, "Quality", UpscaleQuality.Balanced,
-            "How much smaller the game renders before upscaling: Quality 77%, Balanced 67%, Performance 58%, UltraPerformance 50% (per axis). Replaces the preset's render scale while the upscaler runs.");
+            "How much smaller than the preset alone the game renders before upscaling: Quality 77%, Balanced 67%, Performance 58%, UltraPerformance 50% of the preset's render scale (per axis, never below 0.4). The picture is rebuilt at the game's own resolution. Adaptive resolution pauses while the upscaler runs.");
         UpscalerSharpness = cfg.Bind(Upscaler, "Sharpness", 0.25f, new ConfigDescription(
             "Edge sharpening of the upscaled picture.", new AcceptableValueRange<float>(0f, 1f)));
         UpscalerSetupPrompt = cfg.Bind(Upscaler, "SetupPrompt", true,
             "Show the setup screen in VR when the upscaler helper isn't installed.");
         UpscalerFlipJitterY = cfg.Bind(Upscaler, "FlipJitterY", false,
-            "Troubleshooting only: flips the vertical direction of the camera's sub-pixel jitter. Try it if the upscaled picture shimmers or looks softer than with the upscaler off.");
+            "Flips the vertical direction of the camera's sub-pixel jitter. Try it if the upscaled picture wobbles, shimmers or looks softer than with the upscaler off (also in the F8 menu).");
 
         CustomRenderScale = cfg.Bind(Custom, "RenderScale", 0.8f, new ConfigDescription(
             "Fraction of the game's render resolution (per axis).", new AcceptableValueRange<float>(0.4f, 1f)));

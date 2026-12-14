@@ -42,24 +42,28 @@ All presets also turn off realtime reflection probes (baked ones still work) and
 On top of the preset:
 
 - **Third-person camera off in VR.** On PC the game renders the whole scene a second time, from behind your gorilla, just for the desktop window. TwistyFPS switches that camera off while a headset is active, so the window shows your VR view instead. That saves the largest single amount of work. The camera stays on when the game needs it: while the LCK camera tablet is out (it shows its view on the monitor) and during the account/age-check screens. If you stream or record the desktop window (OBS, Twisty's screen REC), set `Desktop.ThirdPersonView = true`.
-- **Adaptive resolution** (on by default). While frames miss your headset's refresh rate, the render scale drops in 0.05 steps, down to `Resolution.MinRenderScale` (0.6). When there is headroom again it climbs back, never above the preset's scale. Each change briefly re-creates the eye textures, so changes are at least 3 seconds apart. If the game exposes GPU timings it follows those, and leaves the resolution alone when the CPU is the bottleneck. Otherwise it counts missed frames and probes upward after quiet stretches.
+- **Adaptive resolution** (on by default). While frames miss your headset's refresh rate, the render scale drops in 0.05 steps, down to `Resolution.MinRenderScale` (0.6). When there is headroom again it climbs back, never above the preset's scale. Each change briefly re-creates the eye textures, so changes are at least 3 seconds apart. If the game exposes GPU timings it follows those, and leaves the resolution alone when the CPU is the bottleneck. Otherwise it counts missed frames and probes upward after quiet stretches. It pauses while the temporal upscaler runs.
 
 ## Temporal upscaler
 
 In VR the game renders straight into your headset's eye textures, and SteamVR stretches them to the display. With the upscaler on:
 
-1. The game renders at the quality's scale (Balanced: 67% per axis), and the camera shifts by a different fraction of a pixel each frame, so consecutive frames see different detail.
+1. The game renders at a fraction of what your preset alone would draw (Balanced: 67% of it per axis), and the camera shifts by a different fraction of a pixel each frame, so consecutive frames see different detail.
 2. TwistyFPS asks the game's renderer for motion vectors (how each pixel moved since the last frame) and hands them, with that frame's shift, to the helper.
 3. The helper, `TwistyUpscaler.dll`, sits where the game hands each eye's picture to the VR runtime (SteamVR or xrizer). It combines the new low-resolution frame with its own history (moved along the motion vectors and clamped to the new frame's colours, so moving things don't smear), sharpens a little, and hands over the result at the resolution the game would draw without TwistyFPS, in the game's own format, so the runtime never needs more than it would for the unmodded game.
 
 The game itself can't do this: its build leaves out the shaders Unity's own upscaler (STP) needs, and a mod can't compile shaders. So the helper is a small native DLL that compiles its own shader when it starts, with the `d3dcompiler_47.dll` that comes with Windows (and with Proton). It runs inside the game rather than as a separate program, because passing every frame to another process would add latency, which is bad in VR.
 
-| Quality | Renders at (per axis) |
+| Quality | Renders at (per axis, of the preset's scale) |
 |---|---|
 | Quality | 77% |
 | **Balanced** (default) | 67% |
 | Performance | 58% |
 | UltraPerformance | 50% |
+
+For example, the Performance preset draws 80% per axis; with the upscaler on Balanced it draws 54% and the headset gets the game's full size. It never goes below 40%. The F8 menu shows both numbers. Adaptive resolution pauses while the upscaler runs: each of its steps would re-create the eye textures and restart the upscaler's history.
+
+- **When it helps.** The upscaler has a fixed cost: asking for motion vectors makes the game's renderer draw into extra buffers and copy depth, and the helper rebuilds both eyes at full size. It pays off when the graphics card is what holds the frame rate back. When the processor is (the frame rate doesn't rise when you pick a lower preset), it costs frames instead: leave it off. (1.1.2 replaced the preset's scale instead of going below it, so on Performance or Potato it drew as many pixels or more, and only added its cost.)
 
 - **Setup.** When the upscaler is on and the helper isn't installed, a screen appears in front of you a few seconds after you spawn: **INSTALL** downloads it (19 KB, from this project's release, checked against a fixed SHA-256) into `BepInEx/TwistyFPS/`. **NOT NOW** hides it until the next start, **DON'T ASK** turns the screen off. The F8 menu has the same Install button.
 - **Safe by default.** The render scale only drops and the camera only jitters while the helper is confirmed to be upscaling frames. If it can't (another graphics API, an OpenVR version it doesn't know, an unusual eye-texture format), it passes frames through untouched, the game keeps its normal picture, and the F8 menu says why.
@@ -67,7 +71,7 @@ The game itself can't do this: its build leaves out the shaders Unity's own upsc
 - **Crash guard.** The helper runs inside your VR runtime's frame hand-off, so a runtime that rejects what it's given can close the game. If the game closes while the upscaler is starting, the next launch leaves it off and the F8 menu offers **Retry**, so a crash can't repeat every launch. (1.1.0 crashed [xrizer](https://github.com/Supreeeme/xrizer), which doesn't handle a linear colour space; since 1.1.1 the helper hands over its picture in exactly the game's own format and colour space.)
 - **Requirements.** Direct3D 11 (the game's default) and the game's OpenVR path: SteamVR, or xrizer on Linux. It's built to work under Proton on Linux too: the helper is tested on Proton's Wine and DXVK, with a stand-in for SteamVR.
 - **The desktop window** shows the low-resolution, jittered frame, not the upscaled one; your headset gets the upscaled one.
-- **If the upscaled picture shimmers or looks softer than with the upscaler off**, set `Upscaler.FlipJitterY = true` and tell us: the vertical direction of the jitter depends on how the game's renderer flips its textures, which could only be worked out from its code, not tested in the game.
+- **If the upscaled picture wobbles, shimmers or looks softer than with the upscaler off**, lower the sharpness and try **Flip jitter vertically** in the F8 menu (`Upscaler.FlipJitterY`), and tell us which looks steadier: the vertical direction of the jitter depends on how the game's renderer flips its textures, which could only be worked out from its code, not tested in the game.
 
 ## Keys (desktop window focused)
 
@@ -97,10 +101,10 @@ It works alongside Twisty.
 | Resolution | `MinRenderScale` | `0.6` | Lowest scale adaptive mode uses (0.4 to 1). |
 | Desktop | `ThirdPersonView` | `false` | Keep the third-person desktop camera in VR. |
 | Upscaler | `Enabled` | `true` | Temporal upscaling in VR (needs the helper). |
-| Upscaler | `Quality` | `Balanced` | `Quality`, `Balanced`, `Performance` or `UltraPerformance` (table above). Replaces the preset's render scale while it runs. |
+| Upscaler | `Quality` | `Balanced` | `Quality`, `Balanced`, `Performance` or `UltraPerformance` (table above): a fraction of the preset's render scale. |
 | Upscaler | `Sharpness` | `0.25` | Edge sharpening, 0 to 1. |
 | Upscaler | `SetupPrompt` | `true` | Show the setup screen in VR while the helper is missing. |
-| Upscaler | `FlipJitterY` | `false` | Troubleshooting only (see above). |
+| Upscaler | `FlipJitterY` | `false` | Flips the jitter's vertical direction; try it if the picture wobbles (see above). |
 | Custom | `RenderScale`, `Msaa`, `Shadows`, `LightsPerObject`, `TextureReduction`, `Hdr`, `AnisotropicFiltering`, `TwoBoneSkinning` | | Used only with `Preset = Custom`. |
 
 ## Build

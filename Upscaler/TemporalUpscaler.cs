@@ -10,8 +10,10 @@ namespace TwistyFPS.Upscaler;
 /// <summary>
 /// Runs the temporal upscaler: loads the helper, hooks the compositor, enqueues <see cref="UpscalerPass"/> on the
 /// headset camera, and watches the helper's counters. The render scale only drops to the quality's scale
-/// (<see cref="ScaleOverride"/>) and the camera only jitters while frames are confirmed upscaled, so if anything
+/// (<see cref="InputScale"/>) and the camera only jitters while frames are confirmed upscaled, so if anything
 /// goes wrong the game keeps its normal picture. Main thread; ticked by <c>FpsOptimizer</c>.
+/// The input scale is a fraction of the preset's own (<see cref="InputScale"/>), so turning the upscaler on always
+/// draws fewer pixels than the preset alone; the rebuilt picture has the game's own unmodded size.
 /// </summary>
 /// <remarks>
 /// Crash guard: the helper runs inside the VR runtime's submit call, so a runtime that rejects what it submits can
@@ -39,6 +41,7 @@ internal sealed class TemporalUpscaler
     private const float PollInterval = 0.5f;
     private const float StallSeconds = 2f;
     private const float StableSeconds = 20f;
+    private const float MinInputScale = 0.4f;
 
     private readonly int[] _stats = new int[12];
     private UpscalerPass? _pass;
@@ -63,11 +66,18 @@ internal sealed class TemporalUpscaler
     public Phase Current { get; private set; } = Phase.Off;
     public string Detail { get; private set; } = "";
 
-    /// <summary>Raised when <see cref="ScaleOverride"/> changes, so the preset is re-applied.</summary>
+    /// <summary>Raised when <see cref="Upscaling"/> changes, so the preset is re-applied.</summary>
     public event Action? ScaleChanged;
 
-    /// <summary>The render scale to use instead of the preset's, while frames are being upscaled.</summary>
-    public float? ScaleOverride => _running ? QualityScale(Settings.UpscalerQuality.Value) : null;
+    /// <summary>True while frames are confirmed upscaled: render at <see cref="InputScale"/>, adaptive resolution paused.</summary>
+    public bool Upscaling => _running;
+
+    /// <summary>
+    /// The render scale while upscaling: the quality's fraction of the scale the preset alone would use, so the
+    /// upscaler never draws more pixels than the preset (1.1.2 replaced the preset's scale, which on Performance or
+    /// Potato drew as many pixels or more and only added the upscaler's cost).
+    /// </summary>
+    public static float InputScale(float presetScale, UpscaleQuality q) => Mathf.Max(MinInputScale, presetScale * QualityScale(q));
 
     public int InputWidth => _stats[4];
     public int InputHeight => _stats[5];
@@ -248,6 +258,9 @@ internal sealed class TemporalUpscaler
             Directory.CreateDirectory(Helper.Folder);
             File.WriteAllText(GuardPath, "TwistyFPS writes this file while the upscaler starts and removes it once it runs stably or the game exits cleanly. If it is here at launch, the last start crashed.\n");
             _guardArmed = true;
+            // Closing the game normally isn't a crash, even when plugin objects aren't destroyed on the way out.
+            Application.quitting -= OnQuitting;
+            Application.quitting += OnQuitting;
             _stableFor = 0f;
         }
         catch (Exception ex)
@@ -257,6 +270,19 @@ internal sealed class TemporalUpscaler
     }
 
     private static bool s_freshInstall;
+
+    private static void OnQuitting()
+    {
+        try
+        {
+            if (File.Exists(GuardPath))
+                File.Delete(GuardPath);
+        }
+        catch (Exception)
+        {
+            // Quitting: nothing left to report to.
+        }
+    }
 
     /// <summary>Removes the crash marker and any sticky error: a freshly installed helper gets a fresh start.</summary>
     public static void ClearCrashGuard()

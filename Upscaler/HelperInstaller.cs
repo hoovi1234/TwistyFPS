@@ -15,7 +15,7 @@ namespace TwistyFPS.Upscaler;
 /// </summary>
 internal static class HelperInstaller
 {
-    private const string Url = "https://github.com/hoovi1234/TwistyFPS/releases/download/v1.1.2/TwistyUpscaler.dll";
+    private const string Url = "https://github.com/hoovi1234/TwistyFPS/releases/download/v1.1.3/TwistyUpscaler.dll";
     private const string Sha256 = "e18f18a5546a67083a7bda96f16a90e55a9809d6d45ce29eb94596f9b2ffea6a";
     internal const string SizeText = "19 KB";
 

@@ -18,7 +18,7 @@ internal sealed class SettingsMenu : MonoBehaviour
     private const string Title = Constants.Name + " " + Constants.Version + "  (F8 to close)";
 
     private static readonly string[] s_presets = { "Balanced", "Performance", "Potato", "Custom" };
-    private static readonly string[] s_qualities = { "Quality 77%", "Balanced 67%", "Perf 58%", "Ultra 50%" };
+    private static readonly string[] s_qualities = { "Quality", "Balanced", "Perf", "Ultra" };
 
     private Rect _rect = new(40f, 40f, 460f, 10f);
     private GUIStyle? _wrap;
@@ -119,8 +119,14 @@ internal sealed class SettingsMenu : MonoBehaviour
         int q = GUILayout.Toolbar((int)Settings.UpscalerQuality.Value, s_qualities);
         if (q != (int)Settings.UpscalerQuality.Value)
             Settings.UpscalerQuality.Value = (UpscaleQuality)q;
+        Profile preset = Profile.For(Settings.Profile.Value);
+        GUILayout.Label("Draws " + Percent(FpsOptimizer.UpscalerInputScale(preset)) + " per axis while upscaling (the preset alone: "
+            + Percent(Mathf.Min(preset.RenderScale, GraphicsTweaks.GameRenderScale)) + "); the headset gets the game's full size. Adaptive resolution pauses meanwhile.", _wrap);
         Slider(Settings.UpscalerSharpness, "Sharpness", 0f, 1f);
+        Toggle(Settings.UpscalerFlipJitterY, "Flip jitter vertically (try it if the picture wobbles)");
     }
+
+    private static string Percent(float scale) => Mathf.RoundToInt(scale * 100f).ToString(CultureInfo.InvariantCulture) + "%";
 
     private static void Toggle(BepInEx.Configuration.ConfigEntry<bool> entry, string label)
     {

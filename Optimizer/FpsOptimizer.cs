@@ -82,8 +82,8 @@ internal sealed class FpsOptimizer : MonoBehaviour
                 if (on)
                 {
                     Profile profile = Profile.For(Settings.Profile.Value);
-                    if (_upscaler.ScaleOverride is float upscalerScale)
-                        profile = profile.WithRenderScale(upscalerScale);
+                    if (_upscaler.Upscaling)
+                        profile = profile.WithRenderScale(UpscalerInputScale(profile));
                     GraphicsTweaks.Apply(profile);
                 }
                 else
@@ -106,7 +106,8 @@ internal sealed class FpsOptimizer : MonoBehaviour
 
         try
         {
-            if (on && Settings.Adaptive.Value && GraphicsTweaks.Applied)
+            // Paused while upscaling: every step re-creates the eye textures and restarts the upscaler's history.
+            if (on && Settings.Adaptive.Value && GraphicsTweaks.Applied && !_upscaler.Upscaling)
                 _adaptive.Tick(Time.unscaledDeltaTime);
         }
         catch (Exception ex)
@@ -123,6 +124,10 @@ internal sealed class FpsOptimizer : MonoBehaviour
             Log.Once("optimizer.upscaler", ex);
         }
     }
+
+    /// <summary>The render scale while upscaling: a fraction of what the preset alone would draw.</summary>
+    public static float UpscalerInputScale(in Profile preset) =>
+        TemporalUpscaler.InputScale(Mathf.Min(preset.RenderScale, GraphicsTweaks.GameRenderScale), Settings.UpscalerQuality.Value);
 
     private void ReadKeys()
     {
